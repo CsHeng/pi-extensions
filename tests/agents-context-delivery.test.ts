@@ -1,9 +1,6 @@
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -33,8 +30,13 @@ function captureRegistration() {
 }
 
 async function fixture(t: test.TestContext) {
-	const base = await mkdtemp(join(tmpdir(), "agent-discovery-")); const repo = join(base, "repo");
-	await ensureScopeMkdir(repo); await git("git", ["init", "-q", repo]);
+	const base = await mkdtemp(join(await realpath(tmpdir()), "agent-discovery-"));
+	t.after(() => rm(base, { recursive: true, force: true }));
+	const repo = join(base, "repo");
+	const scope = join(base, "scope");
+	await mkdir(repo);
+	await mkdir(scope);
+	await git("git", ["init", "-q", repo]);
 	const model = { provider: "fixture", id: "fixture", reasoning: false };
 	const ctx = { mode: "tui", cwd: repo, isProjectTrusted: () => true, model, thinkingLevel: "off", scopedModels: [], modelRegistry: { getAll: () => [model], getAvailable: () => [model] }, sessionManager: { getSessionId: () => "parent", getLeafId: () => "anchor", getBranch: () => [{ id: "anchor" }] } } as unknown as ExtensionContext;
 	const store = new ManagedSessionStore(base);
@@ -47,11 +49,9 @@ async function fixture(t: test.TestContext) {
 			return { id: options.task.id, role: options.task.role, status: "succeeded", output: "report", stderr: "", usage: emptyUsage(), durationMs: 1, changedPaths: [], convergence: "not-applied", reportComplete: true, workerToolsSettled: true } satisfies TaskResult;
 		},
 	};
-	t.after(async () => rm(base, { recursive: true, force: true }));
-	return { base, repo, ctx, store, dependencies, launches: () => launches };
+	const task = (label: string) => ({ id: label, role: "explorer" as const, objective: "scan", access: [{ permission: "read" as const, scope }] });
+	return { ctx, dependencies, task, launches: () => launches };
 }
-
-const task = (label: string) => ({ id: label, role: "explorer" as const, objective: "scan", access: [{ permission: "read" as const, scope: "/tmp/scope" }] });
 
 test("the registered peer tools inject no managed session index and keep guidance natively assembled", async (t) => {
 	const f = await fixture(t);
@@ -88,7 +88,7 @@ test("a bare inspect recovers this session's Agents after resume and compaction 
 	const service = new ContinuationService(f.dependencies);
 	t.after(async () => { await service.shutdown(); });
 
-	const created = await service.execute({ action: "create", mode: "foreground", tasks: [task("fix-parser-tests"), task("review-evidence")] }, f.ctx, undefined, undefined, "call-one");
+	const created = await service.execute({ action: "create", mode: "foreground", tasks: [f.task("fix-parser-tests"), f.task("review-evidence")] }, f.ctx, undefined, undefined, "call-one");
 	assert.equal(created.status, "succeeded");
 	const [first, second] = created.sessions;
 	assert.equal(f.launches(), 2);
@@ -118,7 +118,9 @@ test("discovery stays inert for untrusted projects and never returns another ses
 	const f = await fixture(t);
 	const service = new ContinuationService(f.dependencies);
 	t.after(async () => { await service.shutdown(); });
-	await service.execute({ action: "create", tasks: [task("owned")] }, f.ctx, undefined, undefined, "call-owned");
+	const created = await service.execute({ action: "create", mode: "foreground", tasks: [f.task("owned")] }, f.ctx, undefined, undefined, "call-owned");
+	assert.equal(created.status, "succeeded");
+	assert.equal(created.sessions.length, 1);
 	const untrusted = await service.execute({ action: "inspect" }, { ...f.ctx, isProjectTrusted: () => false });
 	assert.equal(untrusted.status, "failed");
 	assert.equal(untrusted.error?.code, "project_trust_required");
