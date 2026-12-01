@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import type { Skill } from "@earendil-works/pi-coding-agent";
-import { StringDecoder } from "node:string_decoder";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { workerToolsSettled, prepareChildReceipt, saveChildReceipt, type ChildProofBinding } from "./child-proof.ts";
 import { chmod, lstat, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -291,9 +290,7 @@ export async function runChild(options: ChildRunOptions): Promise<TaskResult> {
 				activitySink(parser.snapshot(childStartedAt));
 				if (stopCause) requestStop(stopCause);
 			});
-			const decoder = new StringDecoder("utf8");
-			child.stdout.on("data", (chunk: Buffer | string) => parser.push(typeof chunk === "string" ? chunk : decoder.write(chunk)));
-			child.stdout.on("end", () => parser.push(decoder.end()));
+			child.stdout.on("data", (chunk: Buffer) => parser.pushBytes(chunk));
 			child.stderr.on("data", (chunk: Buffer | string) => {
 				stderr = truncateUtf8(stderr + chunk.toString(), HARD_LIMITS.maxStderrBytes).text;
 			});
@@ -357,8 +354,9 @@ export async function runChild(options: ChildRunOptions): Promise<TaskResult> {
 		if (parsed.stopReason === "error" || parsed.stopReason === "aborted" || parsed.errorMessage) {
 			return { ...base, status: parsed.stopReason === "aborted" ? "aborted" : "failed", error: { code: "child_model_error", message: parsed.errorMessage ?? `Child stopped with ${parsed.stopReason}.` } };
 		}
-		if (!parsed.reportComplete) return { ...base, status: "failed", error: { code: "incomplete_report", message: "Child did not settle with a complete final report and closed tool calls." } };
+		if (!parsed.reportComplete && !parsed.lateAbort) return { ...base, status: "failed", error: { code: "incomplete_report", message: "Child did not settle with a complete final report and closed tool calls." } };
 		if (options.managedWorkerScratch && managedToolState !== true) return { ...base, status: "failed", error: { code: "worker_tools_unsettled", message: "Managed worker tools did not record successful initialization and settlement for this episode." } };
+		if (parsed.lateAbort) return { ...base, status: "aborted", error: { code: "aborted", message: "Child reported an aborted settlement." } };
 		return base;
 	} finally {
 		if (!childDidStart) await options.diagnosticSession.removeUnused().catch(() => {});

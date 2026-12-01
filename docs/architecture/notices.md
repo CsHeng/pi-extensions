@@ -51,7 +51,7 @@ Checkpoints are the other half: a long or hung execution surfaces to the model a
 
 ## Passive Quiescence Boundary
 
-`extensions/shared/execution-quiescence.ts` combines native idle/queued-message state, producer execution inventory and the consumer's read-only delivery snapshot. For an interaction, quiescence requires the main loop to be idle, no queued main message, all owned queued/preparing/running executions to have ended, and no owned pending or reserved result delivery. The snapshot keeps a reserved delivery visible until request projection resolves the handoff; a terminal event alone is not evidence that the resulting main run has finished. Unknown or unavailable inventory is not a known empty inventory. Tasklist status is irrelevant.
+`extensions/shared/execution-quiescence.ts` combines native idle/queued-message state, producer execution inventory (including peer-initiated Agent turns) and the consumer's read-only delivery snapshot. Inventory membership establishes running work for quiescence, not eligibility for a main result notice. For an interaction, quiescence requires the main loop to be idle, no queued main message, all owned queued/preparing/running executions to have ended, and no owned pending or reserved result delivery. The snapshot keeps a reserved delivery visible until request projection resolves the handoff; a terminal event alone is not evidence that the resulting main run has finished. Unknown or unavailable inventory is not a known empty inventory. Tasklist status is irrelevant.
 
 The shared interaction boundary (`extensions/shared/interaction-boundary.ts`) uses this passive boundary to close an autonomous interaction interval across native runs and asynchronous idle gaps; Work Timing and Agent Bark each run their own instance and only read these snapshots. Native tool-call references establish ownership; explicit execution/run receipts can adopt older work, while unrelated existing jobs do not prolong the interval. The observer adds no settlement waiter, timer, prompt or model turn and never becomes a second scheduler.
 
@@ -61,7 +61,8 @@ Any future policy for autonomous continuation **without a new result** must use 
 flowchart LR
     W["Tasklist: passive task facts"] -->|"no task-only wake"| N["Notices"]
     J["Async Bash: execution facts"] --> N
-    S["Agents: admission and terminal facts"] --> N
+    S["Agents: all execution inventory, including peer-initiated turns"] -->|"quiescence facts and eligible main results"| N
+    S -->|"peer result receipts, no idle wake"| A["Initiating agent"]
     P["Pi lifecycle"] --> N
     N -->|"one public delivery"| P
     W -.-> UI["Tasks / Jobs / Agents UI"]
@@ -76,18 +77,18 @@ sequenceDiagram
     participant N as Notices
     participant J as Async Bash
     participant S as Agents
-    M->>P: End the turn while a job and a child are running
+    M->>P: End the turn while a job and a main-initiated agent are running
     P-->>N: Settlement
     Note over N: No terminal result: no wake
     J-->>N: Terminal ready
     N->>P: One completion delivery
     Note over N,S: The sibling still running does not veto it
     P->>M: Resume with that evidence
-    S-->>N: Sibling terminal ready
+    S-->>N: Eligible unobserved main-initiated result (TUI/RPC)
     N->>P: Deliver that evidence
     M->>P: End the turn
     P-->>N: Settlement with todo/doing and no executions
-    Note over N,M: No task-only continuation; wait for real input or a new result
+    Note over N,M: No task-only continuation, wait for real input or a new result
 ```
 
-Print and JSON do not receive execution-notice wakes. Main-initiated Agent turn notices carry the agent's name and role, phase and available result status, changed-path count when available, and a bounded closing excerpt. An isolated result can report a ready candidate; internal IDs and file paths remain in execution evidence. `list_agents` with the name reads the bounded full report. Peer-initiated results return to their initiator; the main agent can retrieve them through `list_agents`. Native conversation history retains the delivered notice, while Async Bash and Agent records own execution evidence. The consumer keeps no separate persisted queue. The inline Mermaid diagrams are the product-owned diagram sources.
+Print and JSON do not receive execution-notice wakes. Main-initiated Agent turn notices carry the agent's name and role, phase and available result status, changed-path count when available, and a bounded closing excerpt. An isolated result can report a ready candidate; internal IDs and file paths remain in execution evidence. `list_agents` with the name reads the bounded full report. Peer-initiated results return on the Agents receipt path to their initiator, without an automatic main result notice or a wake for an idle initiator; an assigning agent receives the bounded full report and another initiating peer receives a summary. The main agent can retrieve the latest retained result through a named `list_agents` read. Suppressing a notice leaves that explicit read available; a later turn can replace the latest report, so an authorized handoff to another decision owner carries its target and actionable evidence. See [Agents](agents.md#messages-results-and-control) for the caller workflow and [episode finalization](agent-execution.md#handle-state-and-episode-finalization) for what makes a result and candidate actionable. Native conversation history retains the delivered notice, while Async Bash and Agent records own execution evidence. The consumer keeps no separate persisted queue. The inline Mermaid diagrams are the product-owned diagram sources.

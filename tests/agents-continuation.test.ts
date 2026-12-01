@@ -120,6 +120,61 @@ async function serviceFixture(t: test.TestContext) {
 	};
 }
 
+for (const mode of ["large", "damaged", "late-abort", "native-limit"]) test(`saved parent result ${mode} gates the isolated candidate`, async t => {
+	const f = await serviceFixture(t);
+	let childResult: Awaited<ReturnType<typeof runChild>> | undefined;
+	const service = new ContinuationService({ ...f.dependencies, runChild: async options => {
+		childResult = await f.dependencies.runChild({ ...options,
+			invocation: { command: process.env.PI_EXTENSIONS_CONTINUATION_HOST_PI === "installed" ? "pi" : process.execPath, args: [
+				...(process.env.PI_EXTENSIONS_CONTINUATION_HOST_PI === "installed" ? [] : [new URL("../node_modules/@earendil-works/pi-coding-agent/dist/cli.js", import.meta.url).pathname]),
+				"-e", new URL("fixtures/agents-report-host.ts", import.meta.url).pathname, "--no-context-files",
+				...(mode === "native-limit" ? ["-e", "builtin:codemode", "--tools", "+codemode"] : []),
+			] }, env: { ...options.env, STREAM_FIXTURE_MODE: mode },
+		});
+		return childResult;
+	} });
+	t.after(async () => { await service.shutdown(); await f.service.shutdown(); });
+	const request = { action: "create", tasks: [{ id: "worker", role: "worker", objective: "offline report writer", access: [{ permission: "write", scope: f.repo }] }] };
+	const response = await service.execute(request, f.ctx, undefined, undefined, "report-boundary");
+	const initial = response.sessions[0]!;
+	assert.ok(initial, JSON.stringify(response));
+	// A fresh owner/store cannot accidentally use the live child's in-memory result.
+	const restored = new ContinuationService({ ...f.dependencies, store: new ManagedSessionStore(f.agentDirectory) });
+	t.after(() => restored.shutdown());
+	const saved = (await restored.execute({ action: "inspect", handle: initial.handle }, f.ctx)).sessions[0]!;
+	assert.match(saved.result?.output ?? "", /^complete large report/);
+	assert.equal(childResult?.stopReason, "stop", "the real answer survives an unsuccessful episode");
+	await assert.rejects(readFile(join(f.repo, "candidate.txt")), { code: "ENOENT" });
+	if (mode === "large") {
+		assert.equal(response.status, "succeeded", JSON.stringify(response));
+		assert.equal(saved.result?.status, "succeeded");
+		assert.equal(saved.result?.reportComplete, true);
+		assert.equal(saved.result?.workerToolsSettled, true);
+		assert.equal(saved.result?.executionStatus, "succeeded");
+		assert.ok(saved.candidate);
+		assert.equal((await restored.execute({ action: "apply", handle: saved.handle, expectedEpisode: 1, candidateId: saved.candidate.id }, f.ctx)).status, "succeeded");
+		assert.equal(await readFile(join(f.repo, "candidate.txt"), "utf8"), "large-candidate");
+	} else {
+		assert.notEqual(saved.result?.status, "succeeded");
+		assert.equal(saved.candidate, undefined);
+		assert.notEqual((await restored.execute({ action: "apply", handle: saved.handle, expectedEpisode: 1, candidateId: "missing" }, f.ctx)).status, "succeeded");
+		if (mode === "native-limit") {
+			assert.equal(childResult?.workerToolsSettled, false);
+			assert.equal(saved.result?.finalization?.stage, "native-validation");
+			assert.equal(saved.state, "interrupted");
+		} else {
+			assert.equal(childResult?.reportComplete, false);
+			assert.equal(await readFile(join(await preparedSource(f.store, saved.handle, f.repo), "candidate.txt"), "utf8"), "large-candidate", "a failed report does not erase private writes");
+			assert.equal(saved.result?.workerToolsSettled, true);
+			assert.equal(saved.result?.status, mode === "late-abort" ? "aborted" : "failed");
+			assert.equal(saved.result?.error?.code, mode === "late-abort" ? "aborted" : "incomplete_report");
+		}
+	}
+	const replay = await service.execute(request, f.ctx, undefined, undefined, "report-boundary");
+	assert.equal(replay.requestTelemetry?.launchedChildren, 0, "known requests do not launch another writer");
+	assert.equal(f.launches(), 1);
+});
+
 test("one native child writes two repositories and applies one bundle", async (t) => {
 	const f = await serviceFixture(t);
 	const other = join(f.base, "other");

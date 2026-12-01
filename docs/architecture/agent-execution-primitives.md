@@ -29,30 +29,32 @@ sequenceDiagram
     participant Inputs as Isolated API and client roots
     participant API as API destination
     participant Client as Client destination
-    Parent->>Host: create one task with explicit access
+    Parent->>Host: invoke_agent with isolated access to both roots
     Host->>Inputs: capture and bind both inputs
     Host->>Child: launch one native session
     Child->>Inputs: edit and verify the real inter-root dependency
-    Child-->>Host: report; known writers settle
-    Host-->>Notices: persisted terminal facts
+    Child-->>Host: report and process exit
+    Host->>Host: Confirm cleanup, validate native history, freeze changes, save result
+    Host-->>Notices: main-initiated terminal facts
     Notices-->>Parent: eligible completion notice, independent of running siblings
-    Parent->>Host: inspect or join for terminal evidence
-    Host-->>Parent: immutable complete bundle and candidate ID
-    Parent->>Host: explicit apply
+    Parent->>Host: list_agents by name or wait_agents for the latest result
+    Host-->>Parent: saved report and candidate summary
+    Parent->>Host: agent_candidate apply
     Host->>Host: preflight all roots under destination locks
     Host->>API: integrate API result
-    Host->>Client: integration conflicts
-    Host-->>Parent: API applied, client blocked; truthful partial result
-    Parent->>Host: scoped repair and explicit refresh when needed
-    Host->>Child: next episode, same session identity
-    Child-->>Host: repaired candidate and check evidence
-    Host-->>Notices: repaired episode terminal facts
-    Notices-->>Parent: eligible completion notice
-    Parent->>Host: inspect or join for the repaired result
-    Host-->>Parent: result for integration and acceptance judgment
+    Host->>Client: integration fails after API write
+    Host-->>Parent: partial result and per-root evidence
+    Parent->>Host: inspect each root against its recorded integration evidence
+    alt Apply fence cleared and handle eligible
+        Parent->>Host: agent_candidate refresh if new inputs are needed
+        Parent->>Host: message_agent for another authorized turn
+        Host->>Child: launch admitted continuation when capacity is available
+    else Partial, applying or unknown outcome remains
+        Note over Parent,Client: Retain evidence for separately authorized recovery
+    end
 ```
 
-Execution/report state, per-root application, parent acceptance and resource release remain independent; this sequence is not a distributed transaction or an automatic repair loop.
+The [episode finalization gate](agent-execution.md#handle-state-and-episode-finalization) precedes candidate exposure. A recorded `partial`, `applying` or `unknown` outcome fences refresh and continuation until per-root reconciliation clears it. Discard cannot bypass that fence or undo an applied root. The main agent and user decide acceptance separately from apply and release.
 
 ## Asynchronous boundary
 

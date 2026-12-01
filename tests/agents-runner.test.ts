@@ -136,7 +136,7 @@ test("native child args keep the configured catalog and express read-only intent
 });
 
 test("zero exit without a complete final report never succeeds", async () => {
-	for (const mode of ["empty", "stale", "tool-only", "unpaired", "length", "pending", "toolUse", "missing-settled"]) {
+	for (const mode of ["empty", "stale", "tool-only", "unpaired", "length", "pending", "toolUse", "missing-settled", "missing-aborted", "invalid-settlement", "damaged-abort"]) {
 		const result = await runChild(options(mode));
 		assert.equal(result.status, "failed", mode);
 		assert.equal(result.error?.code, "incomplete_report", mode);
@@ -147,11 +147,37 @@ test("zero exit without a complete final report never succeeds", async () => {
 	assert.equal(complete.output, "first\n\nsecond");
 });
 
+test("a late abort retains the actual stop answer and usage without a completed report", async () => {
+	const result = await runChild(options("late-abort"));
+	assert.equal(result.status, "aborted");
+	assert.equal(result.reportComplete, false);
+	assert.equal(result.output, "done");
+	assert.equal(result.stopReason, "stop");
+	assert.equal(result.usage.turns, 1);
+	assert.equal(result.activity?.agentSettledObserved, true);
+	const unconfirmed = await runChild(options("late-abort", { managedWorkerScratch: DIAGNOSTIC_DIR }));
+	assert.equal(unconfirmed.workerToolsSettled, false);
+	assert.equal(unconfirmed.error?.code, "worker_tools_unsettled");
+});
+
 test("runner parses fragmented JSONL and aggregates usage", async () => {
 	const result = await runChild(options("fragmented"));
 	assert.equal(result.status, "succeeded");
 	assert.equal(result.output, "done");
 	assert.deepEqual(result.usage, { input: 3, output: 2, cacheRead: 1, cacheWrite: 1, cost: 0.25, turns: 1 });
+});
+
+test("runner rejects invalid raw UTF-8 and unfinished sequences while retaining later answer evidence", async () => {
+	for (const mode of ["invalid-utf8", "unfinished-utf8"]) {
+		const result = await runChild(options(mode));
+		assert.equal(result.status, "failed", mode);
+		assert.equal(result.error?.code, "incomplete_report", mode);
+		assert.equal(result.reportComplete, false, mode);
+		assert.equal(result.output, "done", mode);
+		assert.equal(result.usage.turns, 1, mode);
+		assert.equal(result.stopReason, "stop", mode);
+		if (mode === "invalid-utf8") assert.deepEqual(result.activity?.activeTools, ["read"]);
+	}
 });
 
 test("synthetic child env excludes ambient operator variables", async (t) => {

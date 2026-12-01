@@ -46,7 +46,7 @@ Agent messages carry sender attribution. Live messages use Pi custom messages; a
 
 ## Admission and observation
 
-Inferred from `ContinuationService` and the peer tool at `91fc7a2`: release the admission lock before waiting for a child result, so that accepting one run cannot block a nested admission needed to finish it. Expiry or yielding ends the wait without cancelling the run; aborting the foreground submission cancels it. Revisit the split if Pi owns both admission and observation.
+`ContinuationService` releases the admission lock before waiting for a child result, so accepting one run cannot block a nested admission needed to finish it. Expiry or yielding ends the wait without cancelling the run; aborting the foreground submission cancels it. Revisit the split if Pi owns both admission and observation.
 
 Replay identity comes from the host tool-call boundary where the engine admits work. Admission validates access, routes and bounds; known-unlaunched failure unwinds owned queued state and fresh reservations. Failed continuation restores prior idle state under the record lock, preserving same-episode apply or refresh already accepted. Failed ref disposal retains ownership for recovery. An I/O failure after partial restoration can leave queued metadata uncertain; reconcile the affected record instead of resetting storage. Title, episode and result do not create new authorization.
 
@@ -112,11 +112,58 @@ On Linux, online reconciliation first checks the writer’s machine, boot, PID n
 
 Use `release_agent` with `disposition: "discard"` for unneeded private working state. For an old UUID marker or insufficient online settlement evidence, an operator can retire one abandoned episode from the source checkout. Stop all Pi processes, managed children and other writers using that agent directory, confirm they cannot restart during repair, and inspect the owned workspace before declaring quiescence. Run `bun scripts/recover-agent-offline.ts --quiescent-all --agent-directory ABS --repo ABS --session ID --anchor ENTRY --handle HANDLE --episode N` (use `--null-anchor` for a root anchor). Supply the original parent repository, session, creation anchor and exact internal episode. The command backs up the registry and any writer marker or abandoned recovery claim, leaves working files untouched and reports the backup directory. On a partial error inspect that backup and current files before retrying. Resume in the original session, check the agent by name and decide what to keep. A full reset requires separate authority and coordination with all affected owners; version exclusion preserves prior records in place.
 
-Each episode starts a native Pi print/JSON process with the same native file and workspace bindings. The logical agent remains addressable while idle; the child process exits after the turn and a later message reopens its native history. The session-owned supervisor can outlive a submission tool call, without an implicit task-lifetime deadline. Pi owns compaction, tree/fork behavior and appends. Native readers validate the physical append range and accept legal ancillary entries; malformed framing, IDs, lineage and cwd fail visibly. Authoritative final-message, executed-tool and settlement signals determine completion; redundant `agent_end` aggregates and unexecuted proposals do not replace them. Actually started tools fence completion. Changed leaf, unknown request outcome and interrupted writers retain their recovery fences.
+### Handle state and episode finalization
+
+A named handle outlives each native child. Admission checks the request before it queues an episode. The registry can already say `running` during preparation; only the spawn callback establishes launch. A TUI/RPC main invocation returns admission, while a print/JSON main invocation observes the result in the foreground. A nested invocation releases the admission lock, not its initiator's execution slot.
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> queued: admit a turn
+    queued --> running: dispatch and prepare
+    queued --> idle: known unlaunched outcome
+    running --> idle: settled and finalized
+    queued --> interrupted
+    running --> interrupted: recovery required
+    idle --> closed
+    interrupted --> closed: eligible release
+```
+
+An idle handle can hold a failed result. Reconciliation can confirm an interrupted writer stopped without making that handle idle again. Eligible release keeps its name reserved.
+
+```mermaid
+sequenceDiagram
+    participant P as Native Pi child
+    participant R as Runner
+    participant S as ContinuationService
+    participant I as Turn initiator
+    P->>P: Resolve native retries and compaction
+    P-->>R: Tool events, current answer and settlement
+    P-->>R: Process closes
+    R->>R: Check framing, calls, exit and toolkit cleanup
+    Note over R,S: Clean late abort keeps the stop answer, marks the report incomplete
+    R-->>S: Child status, answer and usage
+    S->>S: Validate native ownership and lineage
+    opt Valid history and successful isolated writer
+        S->>S: Freeze changed paths if any
+    end
+    S->>S: Save result and clear finalization fence
+    alt Finalization confirmed
+        S-->>I: Saved result via read, foreground, eligible notice or receipt
+    else Native validation, freeze or required save failed
+        S-->>I: Failure evidence, no applicable candidate
+    end
+```
+
+A later turn opens the same native file and workspace bindings. Pi owns appends, retry and compaction. A failed proposal that never ran can be retried; a started tool needs its matching end. Quiet successful compaction can retain an answer. Failed maintenance or a promised retry requires a new answer and fresh settlement.
+
+The runner requires a current nonempty `stop` answer, closed assistant, tools and compaction, fresh `agent_settled.aborted:false`, successful exit and toolkit cleanup. If an otherwise clean child settles with `aborted:true`, the episode is aborted: the answer, actual stop reason and usage remain readable, but the report is incomplete and produces no candidate. A parent stop, stalled exit, damaged stream or missing native proof keeps its own failure evidence.
+
+A tool caller still receives its structured result and can read the full Bash output file during its lifetime. When a JSONL record exceeds 1 MiB, the parent validates the whole LF-terminated tool update/end, tool-result message start/end or redundant turn/agent aggregate before using its bounded lifecycle fields. Only assistant `message_end` supplies an answer and usage. An oversized essential assistant message fails the wire check; a native entry over the separate 1 MiB line limit still fails required native validation even when all wire records are sound. An isolated edit becomes actionable only after freeze and the required save. A failed report leaves actual shared writes in the checkout; inspect the diff and available attribution.
 
 At acceptance, the role's effective `inheritSkills` boolean is stored on the queued record and used for that episode even if configuration changes before launch; later accepted episodes resolve again. The already-loaded effective parent Skill catalog owns native exclusions and precedence only for its own source repository. Every other prepared repository discovers its own applicable project catalog, even when it contains the origin as a nested checkout; neither primary-root selections nor primary-root suppression silently replace another root's catalog. Only selected project Skill paths that belong to the captured Git input are retained privately across continuation, even if a later parent resource reload removes the original files; explicit refresh recaptures that selection. Ignored private project guidance instead follows the current effective parent catalog on each episode and is never treated as snapshot membership. Their paths are remapped to the captured source, and only selected canonical Skill file/directory paths go through CLI. Direct service callers without a parent catalog use Pi's public non-installing Skill parser with project-before-user fallback and cannot infer package-specific enabled resources. Captured repository Skill membership and bytes take precedence over mutable parent source, while ignored private and user-installed guidance is read at its owner. Actual Skill bodies/references remain on-demand reads behind a separate read-only guidance grant pinned to selected physical owners. Native context discovery remains active independently of this switch; original-project ancestors precede the child snapshot's selected repository override, while managed-storage ancestors are omitted. User-installed and trusted private resources outside the captured Git input can change between episodes. The guidance copier does not copy parent conversation history, credentials or arbitrary read-evidence project settings. The native host and explicit access determine the eligible configured tool catalog; role or child identity alone does not remove otherwise eligible operations. The worker kit claims a builtin name only after configured `session_start` registrations have finished, so an ordinary same-name override registered there keeps its implementation and schema. Host-side guidance discovery never provisions a package; the unchanged Pi subprocess still follows its own configured startup package/offline policy. This is a trusted-host guard, not an OS sandbox or shell network policy.
 
-The engine replays committed terminal evidence without another launch, charge or current route lookup. Its bounded request telemetry records owner/invocation identity, start/duration, admitted work, launches, replays and observed extension/configuration epochs. Each episode retains original execution provenance, route and effective `inheritSkills`. Replay describes the historical episode; use `list_agents` for current state. Unknown outcomes need reconciliation. Native validation, candidate freeze when applicable and required result save are separate finalization stages. A failure preserves recorded child output, usage and execution status while making the overall result failed and non-applicable. An owned pending marker protects the final registry commit; uncertain persisted state stays non-actionable. Missing timing remains unavailable. Successful non-retrying compaction may retain a valid report when fresh settlement and closed activity establish it.
+The engine replays committed terminal evidence without another launch, charge or current route lookup. Its bounded request telemetry records owner/invocation identity, start/duration, admitted work, launches, replays and observed extension/configuration epochs. Each episode retains original execution provenance, route and effective `inheritSkills`. Replay describes the historical episode; use `list_agents` for current state. Unknown outcomes need reconciliation. After a finalization failure, inspect child execution status separately from the failed stage and its code. An owned pending marker protects the final registry commit; uncertain persistence remains non-actionable. Missing timing remains unavailable.
 
 The next interactive or RPC prompt that starts a user turn after interruption or resume can receive one bounded hint from current-branch and live evidence. Use `list_agents` to read current state and named reports, then `stop_agent` to confirm interrupted work has stopped. The main agent interprets the new request, preserves useful work, and releases obsolete work after review. Steering or follow-up within a running request does not trigger discovery. Recovery checks project trust and active tools, and uses native history as authority. The hint neither resumes work nor starts a turn; ordinary requests keep their stable prefix.
 
@@ -124,7 +171,7 @@ The next interactive or RPC prompt that starts a user turn after interruption or
 
 For an isolated agent, unapplied candidates from successive turns compare against the same pinned base. Apply integrates into the checkout and leaves that base unchanged. Use `agent_candidate` with `action: "refresh"` before starting another turn that needs updated checkout files. Successful refresh establishes a new base and invalidates the previous candidate. A successful complete report with no changes produces none.
 
-The hub tracks the latest episode it considers shown to each caller. Roster, wait and result delivery can advance that mark. When a candidate operation sees a newer episode than the caller's mark, it returns that result and leaves the checkout untouched. A peer's observation does not advance the main agent's own mark. Read the named report before applying. The engine rechecks exact internal episode and candidate identities before mutation.
+The hub tracks the latest episode it considers shown to each caller. A named read or wait result carried into the caller’s next model request, or a delivered result, can advance that mark. A roster summary alone leaves it unchanged. When a candidate operation sees a newer episode than the caller's mark, it returns that result and leaves the checkout untouched. A peer's observation does not advance the main agent's own mark. Read the named report before applying. The engine rechecks exact internal episode and candidate identities before mutation.
 
 On apply or refresh conflict, the tool reports the operation failure and any available bounded sample of changed paths per root. These paths describe the change scope, not a list of proven conflicts. The engine retains per-root progress and recovery evidence. Resolve the conflict within authorized scope before another mutation.
 

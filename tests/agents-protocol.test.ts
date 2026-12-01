@@ -39,7 +39,7 @@ test("responding follows actual text deltas without exposing text and resets acr
 	push({ type: "turn_start" });
 	assert.notEqual(parser.snapshot().responding, true);
 	push({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "again" } });
-	push({ type: "agent_settled" });
+	push({ type: "agent_settled", aborted: false });
 	assert.notEqual(parser.snapshot().responding, true);
 });
 
@@ -49,7 +49,7 @@ test("failed response proposals are not active executions; actual starts still f
 		if (started) parser.push(line({ type: "tool_execution_start", toolCallId: "abandoned", toolName: "read" }));
 		parser.push(line({ type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: "abandoned", name: "read" }], stopReason: "error", errorMessage: "retryable" } }));
 		parser.push(line(assistant()));
-		parser.push(line({ type: "agent_settled" }));
+		parser.push(line({ type: "agent_settled", aborted: false }));
 		assert.equal(parser.finish().reportComplete, !started);
 	}
 });
@@ -59,12 +59,12 @@ test("redundant large aggregate cannot replace essential final message or framin
 	for (const chunkSize of [4096, aggregate.length]) {
 		const parser = new JsonlProtocolParser(); parser.push(line(assistant()));
 		for (let offset = 0; offset < aggregate.length; offset += chunkSize) parser.push(aggregate.slice(offset, offset + chunkSize));
-		parser.push(line({ type: "agent_settled" }));
+		parser.push(line({ type: "agent_settled", aborted: false }));
 		assert.equal(parser.finish().reportComplete, true);
 	}
 	const truncated = new JsonlProtocolParser(); truncated.push(line(assistant())); truncated.push(aggregate.slice(0, -1));
 	assert.equal(truncated.finish().reportComplete, false);
-	const essential = new JsonlProtocolParser(); essential.push(line(assistant("stop", "x".repeat(2 * 1024 * 1024)))); essential.push(line({ type: "agent_settled" }));
+	const essential = new JsonlProtocolParser(); essential.push(line(assistant("stop", "x".repeat(2 * 1024 * 1024)))); essential.push(line({ type: "agent_settled", aborted: false }));
 	assert.equal(essential.finish().reportComplete, false);
 });
 
@@ -80,6 +80,7 @@ test("fragmented and coalesced events preserve final output and usage", () => {
 		messageCount: 1,
 		malformedLines: 0,
 		reportComplete: false,
+		lateAbort: false,
 	});
 });
 
@@ -178,7 +179,7 @@ test("call projection keeps distinct executions, redacts secrets, and survives a
 	assert.equal(finished.find((call) => call.id === "parent/2")?.status, "succeeded");
 	assert.equal(finished.find((call) => call.id === "parent/2")?.tail, "nested done");
 	assert.equal(finished.find((call) => call.id === "parent/2")?.outputMs, finished.find((call) => call.id === "parent/2")?.updatedMs);
-	parser.push(line(assistant()) + line({ type: "agent_settled" }));
+	parser.push(line(assistant()) + line({ type: "agent_settled", aborted: false }));
 	assert.equal(parser.finish().reportComplete, true);
 	assert.equal(thrown, true);
 });
@@ -200,7 +201,7 @@ test("unmatched output updates stay optional and cannot grow past the pending-ca
 	assert.equal(calls.some((call) => call.id === "overflow"), false);
 	assert.equal(parser.snapshot().callsTruncated, true);
 	parser.push(line({ type: "tool_execution_end", toolCallId: "known", toolName: "bash", isError: false, result: { content: [] } }));
-	parser.push(line(assistant()) + line({ type: "agent_settled" }));
+	parser.push(line(assistant()) + line({ type: "agent_settled", aborted: false }));
 	assert.equal(parser.finish().reportComplete, true);
 });
 
@@ -214,7 +215,7 @@ test("agent_end is nonfinal while agent_settled is semantic settlement", () => {
 	parser.push(line({ type: "agent_start" }));
 	assert.equal(parser.snapshot().phase, "running");
 	assert.equal(parser.snapshot().errorCount, 1);
-	parser.push(line({ type: "agent_settled" }));
+	parser.push(line({ type: "agent_settled", aborted: false }));
 	assert.equal(parser.snapshot().phase, "settled-awaiting-exit");
 	assert.equal(parser.snapshot().agentEndObserved, true);
 	assert.equal(parser.snapshot().agentSettledObserved, true);
@@ -236,21 +237,21 @@ test("report completeness rejects stale, truncated, oversized and structurally i
 		"x".repeat(1024 * 1024 + 1) + "\n",
 	]) {
 		const parser = new JsonlProtocolParser();
-		parser.push(line(assistant()) + tail + line({ type: "agent_settled" }));
+		parser.push(line(assistant()) + tail + line({ type: "agent_settled", aborted: false }));
 		assert.equal(parser.finish().reportComplete, false);
 	}
 	const truncated = new JsonlProtocolParser();
-	truncated.push(line(assistant()) + JSON.stringify({ type: "agent_settled" }));
+	truncated.push(line(assistant()) + JSON.stringify({ type: "agent_settled", aborted: false }));
 	assert.equal(truncated.finish().reportComplete, false);
 	const complete = new JsonlProtocolParser();
-	complete.push(line(assistant()) + line({ type: "agent_settled" }));
+	complete.push(line(assistant()) + line({ type: "agent_settled", aborted: false }));
 	assert.equal(complete.finish().reportComplete, true);
 });
 
 test("quiet native compaction preserves the current answer but open, failed, malformed and retrying maintenance cannot reuse it", () => {
 	const start = { type: "compaction_start", reason: "threshold" };
 	const end = { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false, result: { summary: "summary", firstKeptEntryId: "tail", tokensBefore: 100 } };
-	const settle = { type: "agent_settled" };
+	const settle = { type: "agent_settled", aborted: false };
 	for (const reason of ["manual", "threshold"]) {
 		const parser = new JsonlProtocolParser();
 		parser.push([assistant(), { ...start, reason }, { ...end, reason }, settle].map(line).join(""));

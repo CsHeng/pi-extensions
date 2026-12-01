@@ -1,3 +1,4 @@
+import { ProtocolFrame } from "./protocol-frame.ts";
 import { addRequest, emptyLaneTotals, requestFact, stepRebill, usageLaneOf, type RebillBaseline } from "../shared/usage-metrics.ts";
 import { HARD_LIMITS, emptyUsage, truncateUtf8, type ChildActivity, type ChildToolCall, type ChildToolCallStatus, type UsageTotals } from "./contracts.ts";
 
@@ -39,6 +40,8 @@ export interface ParsedChildStream {
 	messageCount: number;
 	malformedLines: number;
 	reportComplete: boolean;
+	/** An otherwise complete stop answer followed by an aborted settlement. */
+	lateAbort: boolean;
 }
 
 export interface ProtocolParserOptions {
@@ -49,8 +52,9 @@ export interface ProtocolParserOptions {
 
 export class JsonlProtocolParser {
 	private buffer = "";
-	private discardingLine = false;
-	private discardedAggregate = false;
+	private frame: ProtocolFrame | undefined;
+	private readonly decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	private discardingBytes = false;
 	private assistantOpen = false;
 	private responding = false;
 	private compactionOpen = false;
@@ -75,6 +79,7 @@ export class JsonlProtocolParser {
 	private errorCount = 0;
 	private agentEndObserved = false;
 	private agentSettledObserved = false;
+	private settlementAborted = false;
 	private readonly activeToolCalls = new Map<string, string>();
 	private readonly calls = new Map<string, TrackedCall>();
 	private finished: TrackedCall[] = [];
@@ -88,28 +93,77 @@ export class JsonlProtocolParser {
 		this.onActivity = options.onActivity;
 	}
 
-	push(chunk: string): void {
-		this.buffer += chunk;
-		const lines = this.buffer.split("\n");
-		this.buffer = lines.pop() ?? "";
-		for (const line of lines) {
-			if (this.discardingLine) {
-				this.discardingLine = false;
-				if (this.discardedAggregate) this.processLine('{"type":"agent_end"}');
-				this.discardedAggregate = false;
-			} else this.processLine(line);
+	/** Decode bounded byte windows before admitting any LF-terminated event.
+	 * A damaged record is discarded through LF; later records remain evidence.
+	 */
+	pushBytes(chunk: Uint8Array): void {
+		let offset = 0;
+		while (offset < chunk.length) {
+			const lf = chunk.indexOf(10, offset);
+			const end = lf < 0 ? chunk.length : lf + 1;
+			if (!this.discardingBytes) {
+				try {
+					for (let at = offset; at < end; at += 8192) {
+						const next = Math.min(end, at + 8192);
+						this.push(this.decoder.decode(chunk.subarray(at, next), { stream: lf < 0 || next < end }));
+					}
+				} catch {
+					this.protocolInvalid = true;
+					this.malformedLines += 1;
+					this.buffer = "";
+					this.frame = undefined;
+					this.discardingBytes = true;
+					// Reset any incomplete sequence before the next record.
+					try { this.decoder.decode(); } catch { /* Fatal decoder resets on flush. */ }
+				}
+			}
+			if (lf >= 0) this.discardingBytes = false;
+			offset = end;
 		}
-		if (Buffer.byteLength(this.buffer) > HARD_LIMITS.maxProtocolLineBytes) {
-			if (!this.discardingLine) this.discardedAggregate = isRedundantAggregate(this.buffer);
+	}
+
+	push(chunk: string): void {
+		let offset = 0;
+		while (offset < chunk.length) {
+			const lf = chunk.indexOf("\n", offset);
+			const end = lf < 0 ? chunk.length : lf;
+			// UTF-8 takes at least as many bytes as UTF-16 code units. The
+			// code-unit ceiling bounds buffering; exact byte admission waits for LF.
+			if (!this.frame && this.buffer.length + end - offset > HARD_LIMITS.maxProtocolLineBytes) {
+				this.frame = new ProtocolFrame();
+				this.frame.push(this.buffer);
+				this.buffer = "";
+			}
+			if (this.frame) this.frame.push(chunk, offset, end);
+			else this.buffer += chunk.slice(offset, end);
+			if (lf < 0) {
+				// Release a potentially huge coalesced input backing a short suffix.
+				if (chunk.length > HARD_LIMITS.maxProtocolLineBytes && this.buffer) this.buffer = Buffer.from(this.buffer, "utf16le").toString("utf16le");
+				break;
+			}
+			if (!this.frame && Buffer.byteLength(this.buffer) > HARD_LIMITS.maxProtocolLineBytes) {
+				this.frame = new ProtocolFrame();
+				this.frame.push(this.buffer);
+			}
+			if (this.frame) {
+				const event = this.frame.finish();
+				if (event) this.processEvent(event, true);
+				else { this.protocolInvalid = true; this.malformedLines += 1; }
+				this.frame = undefined;
+			} else this.processLine(this.buffer);
 			this.buffer = "";
-			this.discardingLine = true;
-			if (!this.discardedAggregate) this.protocolInvalid = true;
+			offset = lf + 1;
 		}
 	}
 
 	finish(): ParsedChildStream {
-		if (this.buffer.trim() || this.discardingLine) this.protocolInvalid = true;
+		try { this.push(this.decoder.decode()); }
+		catch { this.protocolInvalid = true; this.malformedLines += 1; }
+		if (this.buffer.trim() || this.frame || this.discardingBytes) this.protocolInvalid = true;
 		this.buffer = "";
+		const settledAnswer = !this.protocolInvalid && this.malformedLines === 0 && !this.assistantOpen && !this.compactionOpen &&
+			this.agentSettledObserved && this.stopReason === "stop" && !this.errorMessage &&
+			this.activeToolCalls.size === 0 && this.finalOutput.trim().length > 0;
 		return {
 			output: this.finalOutput,
 			usage: { ...this.totals },
@@ -117,9 +171,8 @@ export class JsonlProtocolParser {
 			...(this.errorMessage === undefined ? {} : { errorMessage: this.errorMessage }),
 			messageCount: this.messageCount,
 			malformedLines: this.malformedLines,
-			reportComplete: !this.protocolInvalid && this.malformedLines === 0 && !this.assistantOpen && !this.compactionOpen &&
-				this.agentSettledObserved && this.stopReason === "stop" && !this.errorMessage &&
-				this.activeToolCalls.size === 0 && this.finalOutput.trim().length > 0,
+			reportComplete: settledAnswer && !this.settlementAborted,
+			lateAbort: settledAnswer && this.settlementAborted,
 		};
 	}
 
@@ -147,11 +200,6 @@ export class JsonlProtocolParser {
 
 	private processLine(line: string): void {
 		if (!line.trim()) return;
-		if (Buffer.byteLength(line) > HARD_LIMITS.maxProtocolLineBytes) {
-			if (isRedundantAggregate(line)) this.processLine('{"type":"agent_end"}');
-			else this.protocolInvalid = true;
-			return;
-		}
 		let event: unknown;
 		try {
 			event = JSON.parse(line) as unknown;
@@ -160,11 +208,20 @@ export class JsonlProtocolParser {
 			return;
 		}
 		if (!isRecord(event)) { this.protocolInvalid = true; return; }
+		this.processEvent(event);
+	}
+
+	private processEvent(event: Record<string, unknown>, outputOmitted = false): void {
 		const observedAt = this.now();
 		this.lastActivityAt = observedAt;
 		const eventType = typeof event.type === "string" && KNOWN_EVENT_TYPES.has(event.type) ? event.type : "unknown";
 		this.latestEventType = eventType;
 		this.projectEvent(eventType, event);
+		if (outputOmitted && (eventType === "tool_execution_update" || eventType === "tool_execution_end")) {
+			const id = stringField(event, "toolCallId");
+			const call = id ? this.calls.get(id) ?? this.finished.find((item) => item.id === id) : undefined;
+			if (call) { call.tail = ""; call.truncated = true; }
+		}
 		try { this.onActivity?.(this.snapshot(observedAt)); }
 		catch { /* Optional observation must not stop protocol consumption or later settlement. */ }
 	}
@@ -221,6 +278,8 @@ export class JsonlProtocolParser {
 			this.phase = "settling";
 		} else if (eventType === "agent_settled") {
 			this.agentSettledObserved = true;
+			if (typeof event.aborted !== "boolean") this.protocolInvalid = true;
+			this.settlementAborted = event.aborted === true;
 			this.phase = "settled-awaiting-exit";
 		} else if (eventType === "tool_execution_start") {
 			const id = stringField(event, "toolCallId");
@@ -384,12 +443,6 @@ export class JsonlProtocolParser {
 			callsTruncated: combined.length > HARD_LIMITS.maxObservedCalls || this.callsAdmissionLimited,
 		};
 	}
-}
-
-// Native print JSON emits the discriminant first. The redundant run aggregate
-// is not a completion oracle: message_end + agent_settled remain indispensable.
-function isRedundantAggregate(prefix: string): boolean {
-	return /^\s*\{\s*"type"\s*:\s*"agent_end"\s*[,}]/.test(prefix);
 }
 
 interface TrackedCall {
