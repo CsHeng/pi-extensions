@@ -20,7 +20,7 @@ This version emits only the sections below; older report shapes and legacy one-s
 - `scannedSessions`: `1` for exact-session; the number of walked JSONL files for current-epoch.
 - `matchedSessions`: sessions that contributed supported current evidence.
 - `selectedRuns`: exact-session counts supported current managed tool-result envelopes; current-epoch reports the managed selector's `selectedRequests` (distinct owned requests with a matching epoch).
-- `excludedRuns`: exact-session counts unsupported envelopes (managed results whose version is not `4`); current-epoch adds the managed selector's `excludedRequests` to those unsupported envelopes.
+- `excludedRuns`: exact-session counts non-current managed envelopes and retired `agent` results; current-epoch adds the managed selector's `excludedRequests`.
 - `unavailableProvenanceRuns`: `0` for exact-session; current-epoch reports the managed selector's `unassignedRequests` (current requests with no effective extension/configuration pair).
 - `planEligibility`: always `unavailable`; plan conformance belongs to the parent.
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractObservationMetrics, validateParentDisposition } from "../.agents/skills/evaluate-agent-runs/scripts/observation-metrics.ts";
+import { extractObservationMetrics } from "../.agents/skills/evaluate-agent-runs/scripts/observation-metrics.ts";
 import { observationFixture } from "./fixtures/agents-observation-v1.ts";
 import { unavailableObservation } from "../extensions/agents/observability.ts";
 
@@ -215,6 +215,6 @@ test("applied candidates remain distinct from explicitly scoped parent acceptanc
 	assert.equal(extractObservationMetrics(f.text(), { ...disposition, startedAtMs: 0, acceptedAtMs: 0 }).outcomes.acceptedDeliveryWallMs, 0);
 	assert.equal(extractObservationMetrics(f.text(), { ...disposition, outcome: "rejected" }).outcomes.acceptedDeliveryWallMs, null);
 	for (const patch of [{ parentSessionId: "fork" }, { endEntryId: "missing" }, { startedAtMs: 2000 }, { takeovers: -1 }, { prose: "accepted" }]) {
-		assert.throws(() => validateParentDisposition({ ...disposition, ...patch }, f.text()), /invalid_parent_disposition/);
+		assert.throws(() => extractObservationMetrics(f.text(), { ...disposition, ...patch }), /invalid_parent_disposition/);
 	}
 });

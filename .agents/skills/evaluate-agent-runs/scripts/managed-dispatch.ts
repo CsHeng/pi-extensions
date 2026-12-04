@@ -48,7 +48,7 @@ function group(rows: Array<{ action: string; status: string }>): Group[] {
 	for (const row of rows) { const key = `${row.action}:${row.status}`; const prior = groups.get(key); if (prior) prior.count++; else groups.set(key, { action: row.action, status: row.status, count: 1 }); }
 	return [...groups.values()].sort((a, b) => `${a.action}:${a.status}`.localeCompare(`${b.action}:${b.status}`));
 }
-type Request = { action: string; status: string; v3: boolean; telemetry: ManagedRequestTelemetry; code?: string; signature: string; conflict: boolean };
+type Request = { action: string; status: string; telemetry: ManagedRequestTelemetry; code?: string; signature: string; conflict: boolean };
 export class ManagedDispatchCollector {
 	private asynchronous = new AsyncDispatchCollector();
 	private records = 0;
@@ -95,7 +95,7 @@ export class ManagedDispatchCollector {
 			const submission = details.kind === "submission";
 			if (submission && telemetry.launchedChildren !== 0) { this.invalid++; continue; }
 			if (submission) this.asynchronous.receipt(details);
-			this.requests.set(key, { action, status, v3: submission, telemetry, signature, conflict: false, ...(code ? { code } : {}) });
+			this.requests.set(key, { action, status, telemetry, signature, conflict: false, ...(code ? { code } : {}) });
 		}
 	}
 	result(): ManagedDispatchMetrics {

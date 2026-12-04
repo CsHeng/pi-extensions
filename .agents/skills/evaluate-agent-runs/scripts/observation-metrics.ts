@@ -63,14 +63,15 @@ function empty(): ObservationMetrics {
 		commands: { coverage: "unavailable", observed: null, succeeded: null, failed: null, aborted: null, timeout: null, unknown: null, durationEffortMs: null, sourceEndpointChanges: null, environmentEndpointChanges: null }, modelCoverage: "unavailable", models: [],
 	};
 }
-function parse(text: string): { header: RecordValue; body: RecordValue[]; positions: Map<string, number> } | undefined {
+type NativeSession = { header: RecordValue; body: RecordValue[]; positions: Map<string, number> };
+function parse(text: string): NativeSession | undefined {
 	if (nativeLeaf(text) === undefined || !text) return undefined;
 	const [header, ...body] = text.trimEnd().split("\n").map((line) => JSON.parse(line) as RecordValue);
 	if (!header) return undefined;
 	return { header, body, positions: new Map(body.map((entry, index) => [entry.id as string, index])) };
 }
-export function validateParentDisposition(value: unknown, text: string): ParentDisposition {
-	const data = object(value); const parsed = parse(text);
+function validateParentDisposition(value: unknown, parsed: NativeSession | undefined): ParentDisposition {
+	const data = object(value);
 	const keys = new Set(["version", "parentSessionId", "startEntryId", "endEntryId", "outcome", "startedAtMs", "acceptedAtMs", "semanticRepairs", "takeovers"]);
 	if (!data || !parsed || Object.keys(data).some((key) => !keys.has(key)) || data.version !== 1 || data.parentSessionId !== parsed.header.id
 		|| typeof data.startEntryId !== "string" || typeof data.endEntryId !== "string" || !parsed.positions.has(data.startEntryId) || !parsed.positions.has(data.endEntryId)
@@ -155,14 +156,15 @@ function summarizeChildren(observations: NativeObservation[], result: Observatio
 
 export function extractObservationMetrics(text: string, disposition?: unknown): ObservationMetrics {
 	const result = empty();
-	const declared = disposition === undefined ? undefined : validateParentDisposition(disposition, text);
+	const parsed = parse(text);
+	const declared = disposition === undefined ? undefined : validateParentDisposition(disposition, parsed);
 	if (declared) {
 		result.parentDispositionScope = "explicit-entry-range";
 		result.outcomes.parentAccepted = declared.outcome === "accepted";
 		result.outcomes.semanticRepairs = declared.semanticRepairs ?? null; result.outcomes.takeovers = declared.takeovers ?? null;
 		result.outcomes.acceptedDeliveryWallMs = declared.outcome === "accepted" && finite(declared.startedAtMs) && finite(declared.acceptedAtMs) ? declared.acceptedAtMs - declared.startedAtMs : null;
 	}
-	const parsed = parse(text); if (!parsed) return result;
+	if (!parsed) return result;
 	const parents: NativeObservation[] = []; const children: NativeObservation[] = [];
 	const episodeObservations = new Map<string, NativeObservation>();
 	const claimed = new Set<number>(); const ranges = new Map<string, string>();
