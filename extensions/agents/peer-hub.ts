@@ -56,7 +56,6 @@ export class PeerError extends Error {
 }
 
 const active = (record: Pick<ManagedRecord, "state">) => record.state === "queued" || record.state === "running";
-const keyOf = (participant: Participant) => participant.kind === "main" ? "main" : participant.name;
 const truncate = (text: string, bytes: number) => {
 	if (Buffer.byteLength(text) <= bytes) return text;
 	let cut = text.slice(0, bytes);
@@ -403,7 +402,6 @@ export class PeerHub implements PeerBridge {
 	}
 
 	private async candidate(args: Record<string, unknown>, caller: Caller, owner: CurrentOwner, ctx: ExtensionContext): Promise<PeerToolOutcome> {
-		const store = this.deps.service.store;
 		const record = await this.recordByName(String(args.name), owner);
 		this.requireControl(caller, record);
 		if (isolatedWriteRoots(record).length === 0) throw new PeerError("not_isolated", `${record.task.id} works in a shared checkout; its changes are already in the working tree.`);
@@ -729,7 +727,6 @@ export class PeerHub implements PeerBridge {
 		const report = result.output ? (full ? truncate(result.output, RECEIPT_REPORT_BYTES) : oneLine(result.output)) : "(no report)";
 		return `${name}: turn ${result.status}${error}${changes}${route}.\n${report}`;
 	}
-	private receiptText(name: string, view: SessionView): string { return this.reportText(name, view, true); }
 	private relativeToRoots(record: ManagedRecord, path: string): string {
 		for (const root of record.roots) if (pathContains(root.source, path)) return path.slice(root.source.length + 1) || ".";
 		return path;

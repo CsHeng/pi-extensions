@@ -168,12 +168,6 @@ const productId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z
 const hostId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$" });
 const causeSchema = Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_]{0,31}$" });
 const digestSchema = Type.String({ pattern: "^[a-f0-9]{64}$" });
-const fileStateSchema = Type.Union([
-	Type.Object({ kind: Type.Literal("absent") }, { additionalProperties: false }),
-	Type.Object({ kind: Type.Literal("directory"), mode: Type.Integer({ minimum: 0, maximum: 0o777 }) }, { additionalProperties: false }),
-	Type.Object({ kind: Type.Literal("file"), mode: Type.Integer({ minimum: 0, maximum: 0o777 }), digest: digestSchema }, { additionalProperties: false }),
-	Type.Object({ kind: Type.Literal("symlink"), mode: Type.Integer({ minimum: 0, maximum: 0o777 }), link: Type.String({ maxLength: 4096 }) }, { additionalProperties: false }),
-]);
 const resultSchema = Type.Object({ id: productId, label: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })), role: Type.String({ pattern: ROLE_NAME_PATTERN }),
 	status: Type.String({ pattern: "^(pending|running|succeeded|failed|blocked|aborted)$" }),
 	executionStatus: Type.Optional(Type.String({ pattern: "^(pending|running|succeeded|failed|blocked|aborted|not-started|unavailable)$" })),

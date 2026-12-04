@@ -9,13 +9,11 @@ import {
 	utf8Bytes,
 	type ExecutionProfile,
 	type ThinkingProfile,
-	type RoleName,
 	type AgentTask,
 	type AgentToolInput,
 	type TaskError,
 } from "./contracts.ts";
 
-// Kept local to avoid making filesystem policy depend on graph topology.
 const EXECUTION_PROFILE_SET = new Set<ExecutionProfile>(EXECUTION_PROFILES);
 const THINKING_PROFILE_SET = new Set<ThinkingProfile>(THINKING_PROFILES);
 const SAFE_LOCK = /^[a-z0-9][a-z0-9._:/-]{0,127}$/;

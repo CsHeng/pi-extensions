@@ -20,7 +20,7 @@ import { prepareChildGuidance } from "../extensions/agents/guidance-resources.ts
 import { validateGraphStructure } from "../extensions/agents/graph.ts";
 import { CHILD_CAPABILITY_ENV, CHILD_MARKER_ENV, emptyUsage, emptyTaskTelemetry, type EffectiveRoute } from "../extensions/agents/contracts.ts";
 
-import { ManagedError, MANAGED_LIMITS, MANAGED_STORAGE_WARNINGS, type SessionActionResult } from "../extensions/agents/session-contracts.ts";
+import { ManagedError, MANAGED_LIMITS, type SessionActionResult } from "../extensions/agents/session-contracts.ts";
 
 function assertReplay(actual: SessionActionResult, expected: SessionActionResult) {
 	// Advice describes current storage, not the replayed execution.

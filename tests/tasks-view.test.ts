@@ -3,7 +3,7 @@ import test from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import tasklistExtension from "../extensions/tasklist/index.ts";
 import { createTasklistStore } from "../extensions/tasklist/store.ts";
-import { registerTasksView, TASKS_VIEW_CHANGED_EVENT, TASKS_VIEW_EVENT, TASKS_VIEW_REQUEST_EVENT, TASKS_VIEW_RESET_EVENT, TASKS_VIEW_VERSION, parseTasksViewReply } from "../extensions/tasklist/tasks-view.ts";
+import { registerTasksView, TASKS_VIEW_CHANGED_EVENT, TASKS_VIEW_EVENT, TASKS_VIEW_REQUEST_EVENT, TASKS_VIEW_VERSION, parseTasksViewReply } from "../extensions/tasklist/tasks-view.ts";
 
 function harness() {
  const listeners = new Map<string, Array<(data: unknown) => void>>();

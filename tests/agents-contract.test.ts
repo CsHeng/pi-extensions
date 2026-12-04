@@ -25,7 +25,6 @@ import {
 import type {
 	ChildCapabilityManifest,
 	EffectiveRouteV2,
-	NormalizedChildCapability,
 	RunTelemetryV2,
 	RunTelemetryV3,
 } from "../extensions/agents/contracts.ts";

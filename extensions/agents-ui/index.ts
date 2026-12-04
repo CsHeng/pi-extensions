@@ -16,7 +16,7 @@ import {
 	parseSessionViewReply,
 } from "../agents/session-view.ts";
 import { sharedAboveEditor, type AboveEditorComposer } from "../shared/above-editor.ts";
-import { AgentsOverlay, type OverlaySnapshot, type OverlayTheme, type SessionViewState } from "./component.ts";
+import { AgentsOverlay, type OverlaySnapshot, type SessionViewState } from "./component.ts";
 import {
 	OBSERVER_STALE_MS,
 	OVERLAY_HORIZONTAL_MARGIN,

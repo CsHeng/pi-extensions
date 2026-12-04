@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import test, { after } from "node:test";
 import { defaultConfig, loadConfig, parseConfig, ROUTE_CONFIG_FILE } from "../extensions/agents/config.ts";
@@ -636,7 +636,7 @@ test("narrow write grant is admitted without widening to the repository", async 
 });
 
 test("sibling, non-Git, unsafe, and invalid external roots fail without child work", async (t) => {
-	const { current, sibling } = await gitPair(t);
+	const { current } = await gitPair(t);
 	const plain = await mkdtemp(join(tmpdir(), "agent-ext-plain-"));
 	t.after(async () => rm(plain, { recursive: true, force: true }));
 	for (const [cwd, tasks, code, configBeforeAdmit, requestId] of [

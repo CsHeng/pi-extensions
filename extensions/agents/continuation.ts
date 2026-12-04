@@ -1,7 +1,7 @@
 import { mintProductId } from "./identity.ts";
 import { DEFAULT_OBSERVATION_WAIT_SECONDS } from "../shared/observation-budget.ts";
-import { lstat, mkdir, readdir, realpath, rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { lstat, mkdir, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext, type Skill } from "@earendil-works/pi-coding-agent";
 import { loadConfig, type ConfigLoadResult } from "./config.ts";

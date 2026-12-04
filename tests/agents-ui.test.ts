@@ -29,7 +29,6 @@ import {
 	SESSION_VIEW_EVENT,
 	SESSION_VIEW_REQUEST_EVENT,
 	SESSION_VIEW_QUERY_EVENT,
-	parseSessionViewReply,
 	type SessionViewHistoryRow,
 	type SessionViewReply,
 } from "../extensions/agents/session-view.ts";

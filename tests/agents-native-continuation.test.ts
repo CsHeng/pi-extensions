@@ -36,7 +36,6 @@ async function fixture(t: test.TestContext, installed: boolean, automatic: boole
 for (const installed of [false, true]) test(`native ${installed ? "installed" : "development"} context survives reopen, manual compaction, reload and tree/fork; final payload honors later handlers`, async (t) => {
 	const f = await fixture(t, installed, false);
 	let sessionId: string | undefined;
-	let visible = false;
 	for (const mode of ["seed", "index", "disabled", "late-remove", "manual", "index", "reload", "index"]) {
 		const result = await f.run(mode, mode === "reload" ? ["/fixture-managed-reload", "post-reload"] : mode === "seed" ? "seed ".repeat(400) : "next");
 		sessionId ??= result.entries[0].id;
@@ -45,7 +44,6 @@ for (const installed of [false, true]) test(`native ${installed ? "installed" : 
 		if (mode === "reload") assert.equal(result.events.filter((event) => event.type === "agent_start").length, 1);
 		assert.equal(result.parsed.reportComplete, true, `${mode}: ${eventFacts(result.stdout)}`);
 		assert.equal(result.parsed.output, "index=0;private=0", `${mode} ${result.stderr}`);
-		if (mode === "seed") visible = true;
 		if (mode === "manual") {
 			assert.equal(result.entries.filter((entry) => entry.type === "compaction").length, 1);
 			const compacted = result.entries.find((entry) => entry.type === "compaction");

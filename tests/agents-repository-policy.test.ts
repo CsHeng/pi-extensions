@@ -1,21 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
-import { HARD_LIMITS } from "../extensions/agents/contracts.ts";
 import { validateGraphStructure } from "../extensions/agents/graph.ts";
-import {
-	admitRepositoryTasks,
-	canonicalizeExternalReadRoot,
-	captureRepositoryTarget,
-	validateRepositoryTarget,
-	canonicalizeInternalScope,
-	findCanonicalGitRoot,
-	type RepositoryHost,
-} from "../extensions/agents/repository-policy.ts";
+import { admitRepositoryTasks, captureRepositoryTarget, validateRepositoryTarget } from "../extensions/agents/repository-policy.ts";
 
 const exec = promisify(execFile);
 
@@ -45,10 +36,6 @@ async function layout(t: test.TestContext): Promise<{ parent: string; current: s
 	await symlink(join(current, "src", "real.ts"), join(current, "src", "inside-link.ts"));
 	await symlink(join(sibling, "secret.ts"), join(current, "src", "outside-link.ts"));
 	return { parent, current, sibling, plain };
-}
-
-function explorer(scope: string[], extra: Record<string, unknown> = {}) {
-	return { id: "scan", role: "explorer", objective: "scan", scope, ...extra };
 }
 
 async function structure(tasks: Array<Record<string, unknown>>) {
