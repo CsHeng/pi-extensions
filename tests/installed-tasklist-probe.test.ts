@@ -44,21 +44,22 @@ else
 fi
 `;
 
-async function shimRoot(t: test.TestContext): Promise<string> {
+async function shimRoot(t: test.TestContext): Promise<{ root: string; shim: string }> {
 	const root = await mkdtemp(join(tmpdir(), "tasklist-pi-shim-"));
 	t.after(async () => rm(root, { recursive: true, force: true }));
 	const shim = join(root, "pi");
 	await writeFile(shim, SHIM);
 	await chmod(shim, 0o700);
-	return root;
+	return { root, shim };
 }
 
-async function runProbe(t: test.TestContext, script: string, source: string): Promise<void> {
-	const root = await shimRoot(t);
-	const result = spawnSync("bash", [join(REPO_ROOT, "scripts", script)], {
+async function runProbe(t: test.TestContext, source: "installed" | "temporary"): Promise<void> {
+	const { root, shim } = await shimRoot(t);
+	const run = () => spawnSync("bash", [join(REPO_ROOT, "scripts", `run-${source}-tasklist-probe.sh`)], {
 		encoding: "utf8",
-		env: { ...process.env, PATH: `${root}:${process.env.PATH ?? ""}` },
+		env: { PATH: `${root}:${process.env.PATH ?? ""}`, TMPDIR: root },
 	});
+	const result = run();
 	assert.equal(result.status, 0, result.stderr);
 	assert.deepEqual(JSON.parse(result.stdout), {
 		result: "pass",
@@ -70,12 +71,12 @@ async function runProbe(t: test.TestContext, script: string, source: string): Pr
 		coload: 1,
 		synthetic_snapshots: 1,
 	});
+	await writeFile(shim, SHIM.replace('"catalog":true', '"catalog":false'));
+	assert.equal(run().status === 0, source === "temporary", "only package discovery requires the full catalog");
 }
 
-test("temporary tasklist runner accepts shim registration and synthetic snapshot responses", async (t) => {
-	await runProbe(t, "run-temporary-tasklist-probe.sh", "temporary");
-});
-
-test("installed tasklist runner accepts shim package and synthetic snapshot responses", async (t) => {
-	await runProbe(t, "run-installed-tasklist-probe.sh", "installed");
-});
+for (const source of ["installed", "temporary"] as const) {
+	test(`${source} Tasklist runner checks registration, co-load, and synthetic snapshot responses`, async (t) => {
+		await runProbe(t, source);
+	});
+}
