@@ -75,6 +75,7 @@ References for the documented definitions:
 | Wall clocks | `Working…` elapsed, `⚙` tool timer | The same one-second publishing clock | Working row only; request and tool transitions share this cadence |
 | Interaction summary | All fields of the interaction lane | Once, when the interaction ends | `Worked for` entry; never changes afterwards |
 | Current state | Model, thinking level, ⚡, subscription, branch, MCP, context fill | Their own events; context fill follows Pi's `getContextUsage()`, which also estimates messages appended after the last response | Footer; these describe the present, not settled measurements |
+| Provider observation | `Q:` remaining subscription quota | A matching assistant response settles with valid headers; each observed window expires at its reported reset | Footer only; separate from session usage |
 
 The request state retains the last settled request's values while tools run and until the next request starts: the main agent's `before_provider_request`, or the first assistant stream event on transports without that stage. `turn_start` alone keeps them, because Pi may still process queued messages and prepare the request after it. The working row publishes the latest state at the next tick; a short request or tool that starts and ends between ticks may never appear live, while its timing facts and final accounting remain complete.
 
@@ -83,6 +84,14 @@ Initial display samples immediately when a native run starts or resumes. During 
 The footer achieves this cadence by construction: its metric fields are a pure function of persisted entries, and a request enters the aggregate only through its persisted assistant message. A timing entry whose assistant message is not yet persisted contributes nothing, so a render between the two appends shows the previous settled state. A request in flight therefore never moves a footer metric.
 
 The compact duration format joins units without spaces, for example `1m12s`.
+
+## Subscription Quota Observations
+
+The last footer segment, `Q:5h 84% / weekly 62% left (last)`, shows the remaining share of each reported subscription window in the latest matching response. It is a provider observation, separate from the session's aggregates. Pi's OAuth status and the selected model's provider, API and official endpoint gate collection. Each complete window needs a valid usage value, duration and future reset. Missing, malformed and past-reset windows are omitted independently. Reset removes the observation rather than inferring a refill.
+
+- OpenAI Codex: the official [Codex rate-limit parser](https://github.com/openai/codex/blob/50379197779be0e5afcbddb014a34cd1fc08af53/codex-rs/codex-api/src/rate_limits.rs) defines `x-codex-{primary,secondary}-{used-percent,window-minutes,reset-at}`. Usage is a percentage; reset is Unix seconds. Pi 1.8.0's [Codex transport](https://github.com/earendil-works/pi/blob/v1.8.0/packages/ai/src/api/openai-codex-responses.ts) forwards HTTP/SSE response headers. Automatic transport prefers WebSocket, whose responses do not reach `after_provider_response`. The footer leaves transport selection to Pi.
+- Anthropic: the [Claude Code 2.1.79 distribution](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.79.tgz) reads `anthropic-ratelimit-unified-{5h,7d}-utilization` as a fraction and `anthropic-ratelimit-unified-{5h,7d}-reset` as Unix seconds. The [Claude Code status line documentation](https://code.claude.com/docs/en/statusline) describes the corresponding five-hour and weekly windows; ordinary Claude API rate-limit headers are separate. Pi 1.8.0's [Anthropic transport](https://github.com/earendil-works/pi/blob/v1.8.0/packages/ai/src/api/anthropic-messages.ts) forwards HTTP response headers.
+- The footer takes quota values only from Pi's public `after_provider_response` hook. It holds observations until the assistant message confirms the selected model and ignores errors without usable quota evidence; a genuine HTTP `429` can supply an observation. It clears the snapshot on a new request or session, a model change, or an observed loss of OAuth. The hook has no account identity or auth-change signal: a same-provider account replacement that leaves OAuth active can leave the old observation visible until the next request or another clearing boundary. `last` labels this as a response observation rather than a verified current-account reading. The extension makes no extra requests, reads no credentials, and persists no quota state.
 
 ## Data Sources And Ownership
 
@@ -116,5 +125,5 @@ The cutover is forward-only; there is no compatibility normalization for older e
 - `status-footer` still persists nothing and still owns only the footer.
 - `agents-ui` keeps usage in the selected agent's detail. The live lane covers its current episode and the recorded lane covers its history, so `CH` is the prompt-token-weighted mean over that agent's requests and `RB` follows the same scan over its native history. Request turns stay in records and model-facing results; human rows do not show them.
 - The footer's dollar total still excludes Pi `cache_warm` usage and `cache-keepalive` refreshes; including them is a separate decision.
-- No provider-side metrics, percentiles, or exclusion of short completions are added.
+- The usage and timing aggregates add no provider-side metrics or percentiles and do not exclude short completions. Subscription quota, when available, is a separate footer observation.
 

@@ -7,6 +7,7 @@ import type {
 	ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { FooterQuota, type QuotaProvider } from "./quota.ts";
 
 const MCP_STATUS_EVENT = "pi-mcp-adapter/status/v1";
 const FAST_GPT_STATUS_KEY = "fast-gpt";
@@ -19,6 +20,8 @@ interface FooterState {
 
 interface ActiveFooter {
 	state: FooterState;
+	sessionId: string;
+	quota: FooterQuota;
 	requestRender?: () => void;
 }
 
@@ -42,6 +45,7 @@ export interface FooterRenderInput {
 	contextPercent: number | null;
 	sessionId: string;
 	usage: LaneTotals;
+	quotaText?: string;
 }
 
 type ThemeLike = Pick<Theme, "fg">;
@@ -270,6 +274,7 @@ function buildSegments(
 		{ text: formatTimingSegment(input.usage, theme) },
 		{ text: theme.fg(contextColor(input.contextPercent), formatContextSegment(input)) },
 		{ text: mcpText },
+		{ text: input.quotaText ? theme.fg("muted", input.quotaText) : "" },
 	];
 }
 
@@ -309,6 +314,16 @@ export function isUsingSubscription(ctx: ExtensionContext, model: ExtensionConte
 	return model.provider === "xai";
 }
 
+function quotaProvider(ctx: ExtensionContext, model: ExtensionContext["model"]): QuotaProvider | undefined {
+	if (!model) return;
+	const baseUrl = model.baseUrl?.replace(/\/$/, "");
+	const isCodex = model.provider === "openai-codex" && model.api === "openai-codex-responses" &&
+		baseUrl === "https://chatgpt.com/backend-api";
+	const isAnthropic = model.provider === "anthropic" && model.api === "anthropic-messages" &&
+		baseUrl === "https://api.anthropic.com";
+	if ((isCodex || isAnthropic) && ctx.modelRegistry.isUsingOAuth(model)) return isCodex ? "openai-codex" : "anthropic";
+}
+
 function originalWorkdir(ctx: ExtensionContext): string {
 	const header = ctx.sessionManager.getHeader?.();
 	const cwd = header?.cwd || ctx.sessionManager.getCwd();
@@ -321,6 +336,7 @@ function footerInput(
 	mcp: McpCounts | undefined,
 	gitBranch: string | null,
 	fastGpt: boolean,
+	quotaText: string,
 ): FooterRenderInput {
 	// A pure function of persisted entries: a request enters only through its persisted assistant message.
 	const usage = collectLaneTotals(ctx.sessionManager.getEntries(), { models: ctx.modelRegistry });
@@ -340,12 +356,18 @@ function footerInput(
 		contextPercent: contextUsage?.percent ?? null,
 		sessionId: ctx.sessionManager.getSessionId(),
 		usage,
+		quotaText,
 	};
 }
 
 export default function statusFooter(pi: ExtensionAPI): void {
 	let activeFooter: ActiveFooter | undefined;
 	let mcpCounts: McpCounts | undefined;
+
+	function footerFor(ctx: ExtensionContext): ActiveFooter | undefined {
+		return ctx.mode === "tui" && activeFooter?.sessionId === ctx.sessionManager.getSessionId()
+			? activeFooter : undefined;
+	}
 
 	pi.events.on(MCP_STATUS_EVENT, (data) => {
 		mcpCounts = parseMcpCounts(data);
@@ -355,11 +377,14 @@ export default function statusFooter(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
 
+		activeFooter?.quota.clear(false);
 		const active: ActiveFooter = {
 			state: {
 				model: ctx.model,
 				thinkingLevel: ctx.thinkingLevel,
 			},
+			sessionId: ctx.sessionManager.getSessionId(),
+			quota: new FooterQuota(() => active.requestRender?.()),
 		};
 		activeFooter = active;
 
@@ -368,6 +393,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
 			const unsubscribeBranch = footerData.onBranchChange(() => tui.requestRender());
 			return {
 				render(width: number): string[] {
+					if (!quotaProvider(ctx, active.state.model)) active.quota.clear(false);
 					return renderFooterLines(
 						footerInput(
 							ctx,
@@ -375,6 +401,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
 							mcpCounts,
 							footerData.getGitBranch(),
 							footerData.getExtensionStatuses().has(FAST_GPT_STATUS_KEY),
+							active.quota.format(),
 						),
 						width,
 						theme,
@@ -382,6 +409,7 @@ export default function statusFooter(pi: ExtensionAPI): void {
 				},
 				invalidate(): void {},
 				dispose(): void {
+					active.quota.clear(false);
 					unsubscribeBranch();
 					if (activeFooter === active) activeFooter = undefined;
 				},
@@ -389,10 +417,43 @@ export default function statusFooter(pi: ExtensionAPI): void {
 		});
 	});
 
-	pi.on("model_select", (event) => {
-		if (!activeFooter) return;
-		activeFooter.state.model = event.model;
-		activeFooter.requestRender?.();
+	pi.on("session_shutdown", (_event, ctx) => {
+		const active = footerFor(ctx);
+		if (!active) return;
+		active.quota.clear(false);
+		activeFooter = undefined;
+	});
+
+	pi.on("model_select", (event, ctx) => {
+		const active = footerFor(ctx);
+		if (!active) return;
+		active.quota.clear(false);
+		active.state.model = event.model;
+		active.requestRender?.();
+	});
+
+	pi.on("before_provider_request", (_event, ctx) => {
+		const active = footerFor(ctx);
+		active?.quota.begin(quotaProvider(ctx, active.state.model));
+	});
+
+	pi.on("after_provider_response", (event, ctx) => {
+		footerFor(ctx)?.quota.response(event.status, event.headers);
+	});
+
+	pi.on("message_end", ({ message }, ctx) => {
+		if (message.role !== "assistant") return;
+		const active = footerFor(ctx);
+		if (!active) return;
+		const model = active.state.model;
+		const provider = quotaProvider(ctx, model);
+		// The HTTP hook has no model field. Confirm the settled response used the selected model.
+		if (provider && message.provider === provider && message.model === model?.id && message.api === model.api &&
+			message.stopReason !== "aborted") {
+			active.quota.settle(provider, message.stopReason === "error");
+		} else {
+			active.quota.clear();
+		}
 	});
 
 	pi.on("thinking_level_select", (event) => {

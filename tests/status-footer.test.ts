@@ -170,6 +170,170 @@ function stripAnsi(text: string): string {
 	return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
+function quotaHarness(provider: "openai-codex" | "anthropic", options?: { oauth?: boolean; baseUrl?: string }) {
+	const pi = new FakePi();
+	statusFooter(pi as unknown as ExtensionAPI);
+	const { ctx: base, getFooterFactory } = context("tui");
+	const anthropic = provider === "anthropic";
+	const model = {
+		...base.model,
+		id: anthropic ? "claude-test" : "gpt-test",
+		provider,
+		api: anthropic ? "anthropic-messages" : "openai-codex-responses",
+		baseUrl: options?.baseUrl ?? (anthropic ? "https://api.anthropic.com" : "https://chatgpt.com/backend-api"),
+	} as ExtensionContext["model"];
+	let oauth = options?.oauth ?? true;
+	const ctx = {
+		...base,
+		model,
+		modelRegistry: { ...base.modelRegistry, isUsingOAuth: () => oauth },
+	} as unknown as ExtensionContext;
+	const emit = (event: string, data: unknown = {}) => invoke(pi, event, data, ctx);
+	return {
+		emit,
+		mount: async () => {
+			await emit("session_start", { reason: "startup" });
+			const factory = getFooterFactory();
+			assert.ok(factory);
+			return factory(tui, identityTheme, footerData);
+		},
+		setOAuth: (value: boolean) => { oauth = value; },
+		response: (headers: Record<string, string>, status = 200) => emit("after_provider_response", { headers, status }),
+		settle: (stopReason = "stop", modelId = model?.id) => emit("message_end", {
+			message: { role: "assistant", provider, api: model?.api, model: modelId, stopReason },
+		}),
+	};
+}
+
+function codexQuota(now: number): Record<string, string> {
+	return {
+		"x-codex-primary-used-percent": "16",
+		"x-codex-primary-window-minutes": "300",
+		"x-codex-primary-reset-at": String(Math.floor(now / 1000) + 1500),
+		"x-codex-secondary-used-percent": "38.5",
+		"x-codex-secondary-window-minutes": "10080",
+		"x-codex-secondary-reset-at": String(Math.floor(now / 1000) + 604800),
+	};
+}
+
+function quotaLine(footer: Component, width = 260): string {
+	return stripAnsi(footer.render(width).join("\n"));
+}
+
+const lastQuota = "Q:5h 84% / weekly 61.5% left (last)";
+
+test("shows matching Codex HTTP quota only after settlement, as the last footer segment", async () => {
+	const harness = quotaHarness("openai-codex");
+	const footer = await harness.mount();
+	try {
+		const headers = codexQuota(Date.now());
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+		await harness.response(headers); // No matching request.
+		await harness.settle();
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+		await harness.emit("before_provider_request");
+		await harness.response(headers);
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+		await harness.settle();
+		assert.ok(quotaLine(footer).endsWith(` | ${lastQuota}`));
+		assert.ok(quotaLine(footer, 36).endsWith(`\n${lastQuota}`));
+		await harness.emit("before_provider_request"); // WebSocket: no HTTP hook.
+		await harness.settle();
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+	} finally {
+		footer.dispose?.();
+	}
+});
+
+test("parses Anthropic fractional windows and hides each one at its own reset", async () => {
+	const now = 1_800_000_000_000;
+	const harness = quotaHarness("anthropic");
+	const footer = await harness.mount();
+	const originalNow = Date.now;
+	let clock = now;
+	Date.now = () => clock;
+	try {
+		await harness.emit("before_provider_request");
+		await harness.response({
+			"anthropic-ratelimit-unified-5h-utilization": "0.16",
+			"anthropic-ratelimit-unified-5h-reset": "1800000001",
+			"anthropic-ratelimit-unified-7d-utilization": "0.385",
+			"anthropic-ratelimit-unified-7d-reset": "1800000500",
+		});
+		await harness.settle();
+		assert.ok(quotaLine(footer).endsWith(lastQuota));
+		clock = now + 1000;
+		assert.ok(quotaLine(footer).endsWith("Q:weekly 61.5% left (last)"));
+		clock = now + 500_000;
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+	} finally {
+		footer.dispose?.();
+		Date.now = originalNow;
+	}
+});
+
+test("omits non-OAuth, proxied, malformed, missing and mismatched quota evidence", async () => {
+	const now = Date.now();
+	const headers = codexQuota(now);
+	for (const [options, response, modelId] of [
+		[{ oauth: false }, headers],
+		[{ baseUrl: "https://example.test/backend-api" }, headers],
+		[{}, { ...headers, "x-codex-primary-used-percent": "16, 20", "x-codex-secondary-reset-at": String(Math.floor(now / 1000)) }],
+		[{}, { "x-ratelimit-remaining-requests": "75" }],
+		[{}, headers, "routed-model"],
+	] as const) {
+		const harness = quotaHarness("openai-codex", options);
+		const footer = await harness.mount();
+		try {
+			await harness.emit("before_provider_request");
+			await harness.response(response);
+			await harness.settle("stop", modelId);
+			assert.doesNotMatch(quotaLine(footer), /Q:/);
+		} finally {
+			footer.dispose?.();
+		}
+	}
+});
+
+test("accepts explicit 429 quota telemetry, but clears on failed streams, logout, model changes and session replacement", async () => {
+	const harness = quotaHarness("openai-codex");
+	const footer = await harness.mount();
+	try {
+		const headers = codexQuota(Date.now());
+		async function observe(status: number, stopReason: string, overrides = {}) {
+			await harness.emit("before_provider_request");
+			await harness.response({ ...headers, ...overrides }, status);
+			await harness.settle(stopReason);
+		}
+		await observe(429, "error", { "x-codex-primary-used-percent": "100" });
+		assert.ok(quotaLine(footer).endsWith("Q:5h 0% / weekly 61.5% left (last)"));
+		for (const [status, stopReason] of [[401, "error"], [200, "error"], [200, "aborted"]] as const) {
+			await observe(status, stopReason);
+			assert.doesNotMatch(quotaLine(footer), /Q:/);
+		}
+		await observe(200, "stop");
+		assert.ok(quotaLine(footer).endsWith(lastQuota));
+		harness.setOAuth(false);
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+		harness.setOAuth(true);
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+		await observe(200, "stop");
+		await harness.emit("model_select", { model: { provider: "anthropic" } });
+		assert.doesNotMatch(quotaLine(footer), /Q:/);
+		const replacement = await harness.mount();
+		try {
+			await observe(200, "stop");
+			assert.ok(quotaLine(replacement).endsWith(lastQuota));
+			await harness.emit("session_shutdown", { reason: "new" });
+			assert.doesNotMatch(quotaLine(replacement), /Q:/);
+		} finally {
+			replacement.dispose?.();
+		}
+	} finally {
+		footer.dispose?.();
+	}
+});
+
 test("formats token counts with k and M compact units", () => {
 	assert.equal(formatTokens(999), "999");
 	assert.equal(formatTokens(1_200), "1.2k");
