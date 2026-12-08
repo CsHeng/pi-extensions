@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { utilLinuxScriptAvailable } from "../scripts/installed-host-env.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cc = join(homedir(), ".pi/agent/npm/node_modules/pi-cc-extensions/extensions/index.ts");
@@ -13,7 +14,8 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 for (const mode of ["on", "compact"]) test(`installed Pi and real CC ${mode}: floating observer survives replaced tool cards`, { timeout: 35_000 }, async t => {
-	try { await access(cc); await access("/usr/bin/script"); } catch { t.skip("requires installed CC and util-linux script; no package installation performed"); return; }
+	if (!utilLinuxScriptAvailable()) { t.skip("requires util-linux script on child PATH; no installation performed"); return; }
+	try { await access(cc); } catch { t.skip("requires installed CC; no package installation performed"); return; }
 	const base = await mkdtemp(join(tmpdir(), "observer-cc-tui-"));
 	const agent = join(base, "agent"); await mkdir(agent);
 	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], compaction: { enabled: false } }));

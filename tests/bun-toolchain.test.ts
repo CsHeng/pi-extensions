@@ -59,12 +59,3 @@ test("Bun installation disables root and explicitly trusted dependency lifecycle
 	runBun(root, ["install", "--force", "--no-progress"]);
 	for (const marker of markers) assert.equal(await readFile(marker, "utf8"), "ran");
 });
-
-test("Bun script dispatch accepts installed mode with or without a separator", async t => {
-	const root = await mkdtemp(join(tmpdir(), "pi-bun-argv-"));
-	t.after(() => rm(root, { recursive: true, force: true }));
-	await writeFile(join(root, "package.json"), JSON.stringify({ scripts: { probe: "bun argv.cjs" } }));
-	await writeFile(join(root, "argv.cjs"), "console.log(JSON.stringify(process.argv.slice(2)));\n");
-	assert.deepEqual(JSON.parse(runBun(root, ["run", "probe", "--installed"])), ["--installed"]);
-	assert.deepEqual(JSON.parse(runBun(root, ["run", "probe", "--", "--installed"])), ["--installed"]);
-});

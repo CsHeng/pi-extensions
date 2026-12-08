@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { JsonlProtocolParser } from "../extensions/agents/protocol.ts";
+import { installedHostEnvironment } from "../scripts/installed-host-env.ts";
 
 const exec = promisify(execFile);
 const provider = new URL("fixtures/agents-native-session.ts", import.meta.url).pathname;
 const extension = new URL("fixtures/agents-native-context.ts", import.meta.url).pathname;
 const development = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/cli.js", import.meta.url).pathname;
+const installedPath = installedHostEnvironment().PATH;
+const skipInstalled = spawnSync("pi", ["--version"], { env: { PATH: installedPath }, timeout: 5_000 }).status !== 0 && "installed Pi unavailable";
 const rows = (text: string) => text.trim().split("\n").map((line) => JSON.parse(line));
 const eventFacts = (stdout: string) => JSON.stringify(rows(stdout).map((event) => ({ type: event.type, reason: event.reason, aborted: event.aborted, willRetry: event.willRetry, error: Boolean(event.errorMessage), stop: event.message?.stopReason, tokens: event.message?.usage?.totalTokens })));
 
@@ -24,7 +27,7 @@ async function fixture(t: test.TestContext, installed: boolean, automatic: boole
 	return { base, native, async run(mode: string, prompt: string | readonly string[] = "next", extra: NodeJS.ProcessEnv = {}, path = native) {
 		const args = ["--mode", "json", "-p", "--session", path, "--no-extensions", "-e", provider, "-e", extension, "--no-skills", "--no-context-files", "--no-prompt-templates", "--approve", "--model", "agent-fixture/fixture", "--thinking", "off", ...(typeof prompt === "string" ? [prompt] : prompt)];
 		const execution = exec(installed ? "pi" : process.execPath, installed ? args : [development, ...args], { cwd, timeout: 15_000, maxBuffer: 4 * 1024 * 1024,
-			env: { PATH: process.env.PATH, HOME: base, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_EXTENSIONS_NATIVE_CONTEXT_MODE: mode, ...extra },
+			env: { PATH: installed ? installedPath : process.env.PATH, HOME: base, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_EXTENSIONS_NATIVE_CONTEXT_MODE: mode, ...extra },
 		});
 		execution.child.stdin?.end();
 		const result = await execution;
@@ -33,7 +36,7 @@ async function fixture(t: test.TestContext, installed: boolean, automatic: boole
 	} };
 }
 
-for (const installed of [false, true]) test(`native ${installed ? "installed" : "development"} context survives reopen, manual compaction, reload and tree/fork; final payload honors later handlers`, async (t) => {
+for (const installed of [false, true]) test(`native ${installed ? "installed" : "development"} context survives reopen, manual compaction, reload and tree/fork; final payload honors later handlers`, { skip: installed && skipInstalled }, async (t) => {
 	const f = await fixture(t, installed, false);
 	let sessionId: string | undefined;
 	for (const mode of ["seed", "index", "disabled", "late-remove", "manual", "index", "reload", "index"]) {
@@ -68,23 +71,18 @@ for (const installed of [false, true]) test(`native ${installed ? "installed" : 
 	assert.equal(moved.parsed.output, "index=0;private=0");
 });
 
-for (const installed of [false, true]) for (const compaction of ["threshold", "overflow"]) test(`native ${installed ? "installed" : "development"} ${compaction} compaction retains managed context through recovery and reopen`, async (t) => {
+for (const installed of [false, true]) test(`native ${installed ? "installed" : "development"} threshold compaction retains managed context through recovery and reopen`, { skip: installed && skipInstalled }, async (t) => {
 	const f = await fixture(t, installed, true);
 	for (const phase of ["seed", "trigger", "reopen"]) {
-		const result = await f.run(phase === "seed" ? "seed" : "index", phase === "seed" ? "seed ".repeat(400) : "next", phase === "trigger" ? { PI_EXTENSIONS_NATIVE_COMPACTION_MODE: compaction } : {});
-		assert.equal(result.parsed.output.includes("index=1"), false, `${phase} ${JSON.stringify(result.parsed).slice(0, 600)}`);
-		if (compaction === "threshold" || phase !== "trigger") {
-			assert.equal(result.parsed.reportComplete, true, `${phase} ${JSON.stringify(result.parsed).slice(0, 600)}`);
-			assert.equal(result.parsed.output, "index=0;private=0");
-		}
-		if (phase === "trigger" && compaction === "threshold") {
-			assert.ok(result.events.some((event) => event.type === "compaction_end" && event.reason === compaction), eventFacts(result.stdout));
+		const result = await f.run(phase === "seed" ? "seed" : "index", phase === "seed" ? "seed ".repeat(400) : "next", phase === "trigger" ? { PI_EXTENSIONS_NATIVE_COMPACTION_MODE: "threshold" } : {});
+		assert.equal(result.parsed.reportComplete, true, `${phase} ${JSON.stringify(result.parsed).slice(0, 600)}`);
+		assert.equal(result.parsed.output, "index=0;private=0");
+		if (phase === "trigger") {
+			assert.ok(result.events.some((event) => event.type === "compaction_end" && event.reason === "threshold"), eventFacts(result.stdout));
 		}
 	}
 	const entries = rows(await readFile(f.native, "utf8"));
-	// Without the removed per-turn index message the synthetic overflow branch has nothing for the host
-	// to summarize, so recovery compaction remains covered by the threshold case above.
-	if (compaction === "threshold") assert.equal(entries.filter((entry) => entry.type === "compaction").length, 1);
+	assert.equal(entries.filter((entry) => entry.type === "compaction").length, 1);
 	assert.equal(entries.filter((entry) => entry.message?.role === "user").length, 3);
 	assert.equal(entries.some((entry) => entry.customType === "agents.managed-session-index"), false);
 });

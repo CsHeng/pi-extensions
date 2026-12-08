@@ -1,11 +1,12 @@
 import { Terminal } from "@xterm/headless";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { utilLinuxScriptAvailable } from "../scripts/installed-host-env.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -149,10 +150,8 @@ test("installed Pi TUI: grouped selection renders every selected name and a clea
 		t.skip("requires installed Pi; no installation performed");
 		return;
 	}
-	try {
-		await access("/usr/bin/script");
-	} catch {
-		t.skip("requires util-linux script; no installation performed");
+	if (!utilLinuxScriptAvailable()) {
+		t.skip("requires util-linux script on child PATH; no installation performed");
 		return;
 	}
 	const base = await mkdtemp(join(tmpdir(), "multi-skill-tui-"));

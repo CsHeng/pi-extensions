@@ -225,7 +225,7 @@ test("agent_end is nonfinal while agent_settled is semantic settlement", () => {
 
 test("report completeness rejects stale, truncated, oversized and structurally invalid episodes", () => {
 	for (const tail of [
-		line(assistant("toolUse", "")),
+		...["length", "pending", "toolUse"].map(reason => line(assistant(reason))),
 		line({ type: "message_start", message: { role: "assistant" } }),
 		line({ type: "message_end", message: { role: "assistant", content: "invalid" } }),
 		line({ type: "message_end", message: null }),
@@ -238,6 +238,15 @@ test("report completeness rejects stale, truncated, oversized and structurally i
 	]) {
 		const parser = new JsonlProtocolParser();
 		parser.push(line(assistant()) + tail + line({ type: "agent_settled", aborted: false }));
+		assert.equal(parser.finish().reportComplete, false);
+	}
+	for (const events of [
+		[{ type: "message_end", message: { role: "toolResult", toolCallId: "orphan", content: [] } }, { type: "agent_settled", aborted: false }],
+		[assistant(), { type: "agent_settled" }],
+		[assistant(), { type: "agent_settled", aborted: "false" }],
+	]) {
+		const parser = new JsonlProtocolParser();
+		parser.push(events.map(line).join(""));
 		assert.equal(parser.finish().reportComplete, false);
 	}
 	const truncated = new JsonlProtocolParser();

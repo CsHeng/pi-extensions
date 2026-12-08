@@ -1,7 +1,3 @@
-
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); await ensureScopeMkdir("/tmp/src", { recursive: true }); });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -90,7 +86,7 @@ for (const consume of ["wait", "list", "release", "mixed"] as const) test(`real 
  t.after(async () => { release(); await service.shutdown(); if (context) for (const view of await service.contextIndex(context)) assert.equal((await service.execute({ action: "close", handle: view.handle, expectedEpisode: view.episode, disposition: "discard" }, context)).status, "succeeded"); await h.dispose(); await rm(base, { recursive: true, force: true }); });
  await exec("git", ["init", "-q", h.workDir]);
  h.faux.setResponses([
-  invoke(names), tool("drain_children", {}),
+  invoke(names, h.workDir), tool("drain_children", {}),
   providerContext => { providerEvidence = JSON.stringify(providerContext.messages); return consume === "wait" ? tool("wait_agents", { names }) : consume === "release" ? tool("release_agent", { name: "one", disposition: "discard" }) : tool("list_agents", { name: "one" }); },
   fauxAssistantMessage("parent work finished"), fauxAssistantMessage("unobserved evidence received"),
  ]);
@@ -124,7 +120,7 @@ test("blocked work can resume, yield fully idle, and receive one child terminal 
  await h.session.prompt("Start verification"); assert.equal(h.faux.state.callCount, 2);
  h.faux.setResponses([
   tool("tasklist", { operation: "update", tasks: [{ id: "verify", status: "doing", note: null }] }),
-  invoke(["verify"]),
+  invoke(["verify"], h.workDir),
   fauxAssistantMessage("Execution is pending; this turn can end without completing the task"),
   context => { terminalWire = JSON.stringify(context.messages); return tool("list_agents", { name: "verify" }); },
   context => { evidenceWire = JSON.stringify(context.messages); return tool("tasklist", { operation: "update", tasks: [{ id: "verify", status: "done" }] }); },
@@ -158,7 +154,7 @@ for (const boundary of ["settlement", "compaction", "compaction-abort", "compact
  }] });
  t.after(async () => { releaseChild(); releaseBoundary(); releaseFailure(); await work?.catch(() => {}); await service.shutdown(); if (context) for (const view of await service.contextIndex(context)) await service.execute({ action: "close", handle: view.handle, expectedEpisode: view.episode, disposition: "discard" }, context); await h.dispose(); await rm(base, { recursive: true, force: true }); });
  await exec("git", ["init", "-q", h.workDir]);
- h.faux.setResponses([invoke(["scan"]), fauxAssistantMessage("parent work finished"), fauxAssistantMessage("unobserved result received")]);
+ h.faux.setResponses([invoke(["scan"], h.workDir), fauxAssistantMessage("parent work finished"), fauxAssistantMessage("unobserved result received")]);
  work = h.session.prompt("bounded fixture");
  if (boundary !== "settlement") { await work; work = h.session.compact("owned fixture only"); }
  await until(() => entered);
@@ -186,7 +182,7 @@ test("a completion queued behind a parent tool cannot restart an aborted real ho
  }, createTraceObserver(trace)] });
  t.after(async () => { release(); await h.session.abort(); await service.shutdown(); if (context) for (const view of await service.contextIndex(context)) assert.equal((await service.execute({ action: "close", handle: view.handle, expectedEpisode: view.episode, disposition: "discard" }, context)).status, "succeeded"); await h.dispose(); await rm(base, { recursive: true, force: true }); });
  await exec("git", ["init", "-q", h.workDir]);
- h.faux.setResponses([invoke(["scan"]), tool("bash", { command: "sleep 30" }), fauxAssistantMessage("must not resume after abort")]);
+ h.faux.setResponses([invoke(["scan"], h.workDir), tool("bash", { command: "sleep 30" }), fauxAssistantMessage("must not resume after abort")]);
  const running = h.session.prompt("bounded fixture"); await until(() => trace.entries.some(entry => entry.event === "tool_start" && entry.detail?.toolName === "bash"));
  release(); await until(() => terminal); await new Promise(resolve => setImmediate(resolve)); await h.session.abort(); await running;
  await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(h.faux.state.callCount, 2); assert.equal(h.session.isStreaming, false); assert.deepEqual(h.errors, []);
@@ -210,7 +206,7 @@ for (const aggregate of ["failed", "partial"] as const) test(`waiting for ${aggr
  }] });
  t.after(async () => { release(); await service.shutdown(); if (ctx) for (const view of await service.contextIndex(ctx)) await service.execute({ action: "close", handle: view.handle, expectedEpisode: view.episode, disposition: "discard" }, ctx); await h.dispose(); await rm(base, { recursive: true, force: true }); });
  await exec("git", ["init", "-q", h.workDir]);
- h.faux.setResponses([invoke(names), tool("drain_failure", {}), tool("wait_agents", { names }), fauxAssistantMessage("failure evidence collected, not accepted")]);
+ h.faux.setResponses([invoke(names, h.workDir), tool("drain_failure", {}), tool("wait_agents", { names }), fauxAssistantMessage("failure evidence collected, not accepted")]);
  await h.session.prompt("fixture");
  assert.match(returned, /failed: turn failed/);
  if (aggregate === "partial") assert.match(returned, /succeeded: turn succeeded/);
@@ -235,7 +231,7 @@ test("queued but dropped completion is not acknowledged, and a new input can exp
  }] });
  t.after(async () => { release(); await service.shutdown(); if (ctx) for (const view of await service.contextIndex(ctx)) await service.execute({ action: "close", handle: view.handle, expectedEpisode: view.episode, disposition: "discard" }, ctx); await h.dispose(); await rm(base, { recursive: true, force: true }); });
  await exec("git", ["init", "-q", h.workDir]);
- h.faux.setResponses([invoke(["scan"]), fauxAssistantMessage("waiting for a real event")]);
+ h.faux.setResponses([invoke(["scan"], h.workDir), fauxAssistantMessage("waiting for a real event")]);
  await h.session.prompt("start fixture"); release(); await until(() => !!terminalEvent);
  assert.equal((await service.unobservedWake([terminalEvent], ctx)).length, 1, "publication alone must not consume terminal evidence");
  assert.equal(h.faux.state.callCount, 2);
@@ -276,7 +272,7 @@ for (const order of ["tasklist-first", "executor-first"] as const) test(`complet
  const h = await createHostHarness({ mode: "rpc", extensions: order === "tasklist-first" ? [notifications, tasklistExtension, executor] : [executor, tasklistExtension, notifications] });
  t.after(async () => { release(); await service.shutdown(); if (ctx) for (const view of await service.contextIndex(ctx)) await service.execute({ action: "close", handle: view.handle, expectedEpisode: view.episode, disposition: "discard" }, ctx); await h.dispose(); await rm(base, { recursive: true, force: true }); });
  await exec("git", ["init", "-q", h.workDir]);
- h.faux.setResponses([contract({ operation: "set", title: "independent work", tasks: [{ id: "running", title: "Child", status: "doing" }, { id: "ready", title: "Independent task" }] }), invoke(["child"]), fauxAssistantMessage("settle with ready work"), providerContext => { providerWire = JSON.stringify(providerContext.messages); return fauxAssistantMessage("terminal evidence received"); }, fauxAssistantMessage("must-not-run")]);
+ h.faux.setResponses([contract({ operation: "set", title: "independent work", tasks: [{ id: "running", title: "Child", status: "doing" }, { id: "ready", title: "Independent task" }] }), invoke(["child"], h.workDir), fauxAssistantMessage("settle with ready work"), providerContext => { providerWire = JSON.stringify(providerContext.messages); return fauxAssistantMessage("terminal evidence received"); }, fauxAssistantMessage("must-not-run")]);
  await h.session.prompt("fixture"); await until(() => h.faux.state.callCount === 4 && !h.session.isStreaming);
  await new Promise(resolve => setTimeout(resolve, 100));
  assert.equal(h.faux.state.callCount, 4, "the terminal notice starts one turn, not a later task-only renewal");
@@ -287,7 +283,7 @@ for (const order of ["tasklist-first", "executor-first"] as const) test(`complet
 });
 
 const tool = (name: string, args: unknown) => fauxAssistantMessage(fauxToolCall(name, args as never));
-const invoke = (names: readonly string[]) => fauxAssistantMessage(names.map(name => fauxToolCall("invoke_agent", { name, role: "explorer", prompt: "Inspect the fixture", access: [{ permission: "read", scope: "/tmp/scope" }] })));
+const invoke = (names: readonly string[], scope: string) => fauxAssistantMessage(names.map(name => fauxToolCall("invoke_agent", { name, role: "explorer", prompt: "Inspect the fixture", access: [{ permission: "read", scope }] })));
 const contract = (args: unknown) => tool("tasklist", args);
 async function until(check: () => boolean | Promise<boolean>) {
  const deadline = Date.now() + 15000;

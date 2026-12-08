@@ -1,7 +1,3 @@
-
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); await ensureScopeMkdir("/tmp/src", { recursive: true }); });
 import assert from "node:assert/strict";
 import test from "node:test";
 import { emptyUsage, type TaskResult } from "../extensions/agents/contracts.ts";

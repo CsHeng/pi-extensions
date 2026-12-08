@@ -51,20 +51,6 @@ if (mode === "fragmented") {
 	process.stdout.write(Buffer.from([0xf0, 0x9f]));
 } else if (mode === "empty") {
 	// Deliberately successful OS exit with no protocol.
-} else if (mode === "stale") {
-	emit({ type: "message_end", message });
-	emit({ type: "message_end", message: { ...message, content: [], stopReason: "toolUse" } });
-	settle();
-} else if (mode === "tool-only") {
-	emit({ type: "message_end", message: { role: "toolResult", toolCallId: "orphan", content: [] } });
-	settle();
-} else if (mode === "unpaired") {
-	emit({ type: "tool_execution_start", toolCallId: "pending", toolName: "read" });
-	emit({ type: "message_end", message });
-	settle();
-} else if (["length", "pending", "toolUse"].includes(mode)) {
-	emit({ type: "message_end", message: { ...message, stopReason: mode } });
-	settle();
 } else if (mode === "missing-settled") {
 	emit({ type: "message_end", message });
 } else if (mode === "multi-text") {
@@ -76,10 +62,10 @@ if (mode === "fragmented") {
 	process.stderr.write("e".repeat(20 * 1024));
 	process.stdout.write(`${event}\n`);
 	settle();
-} else if (["late-abort", "invalid-settlement", "missing-aborted", "damaged-abort"].includes(mode)) {
+} else if (["late-abort", "damaged-abort"].includes(mode)) {
 	process.stdout.write(`${event}\n`);
 	if (mode === "damaged-abort") process.stdout.write("{broken}\n");
-	emit({ type: "agent_settled", aborted: mode === "invalid-settlement" ? "false" : mode === "missing-aborted" ? undefined : true });
+	emit({ type: "agent_settled", aborted: true });
 } else if (mode === "nonzero") {
 	process.stdout.write(`${event}\n`);
 	emit({ type: "agent_settled", aborted: true });

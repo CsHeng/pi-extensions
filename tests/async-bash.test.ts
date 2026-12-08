@@ -509,33 +509,7 @@ test("terminal retention is bounded and a dropped wake stays inspectable", () =>
 	assert.ok(!delivery.inspectable("needed")?.outputTail, "fenced notice metadata keeps no terminal output");
 });
 
-test("terminal records stay inspectable after later terminals finish", async (t) => {
-	const dir = await scratch();
-	const owner = createBashExecutionOwner({ operations: createLocalBashOperations() });
-	t.after(async () => {
-		await owner.shutdown();
-		await rm(dir, { recursive: true, force: true });
-	});
-	const ids: string[] = [];
-	for (const label of ["one", "two", "three"]) {
-		const view = await owner.start({
-			command: `printf '${label}\\n'`,
-			cwd: dir,
-			env: process.env,
-			sessionId: null,
-			branchAnchor: null,
-			toolCallId: null,
-			deadlineMs: 5_000,
-			foregroundWindowMs: 2_000,
-		});
-		ids.push(view.executionId);
-	}
-	assert.equal(owner.inspect(ids[0]!, unscoped)?.status, "exited");
-	assert.equal(owner.inspect(ids[2]!, unscoped)?.status, "exited");
-	assert.equal(owner.list(unscoped).length, 3);
-});
-
-test("display notification sees every finished record", async (t) => {
+test("display notifications and inspection retain every finished record", async (t) => {
 	const dir = await scratch();
 	const owner = createBashExecutionOwner({ operations: createLocalBashOperations() });
 	t.after(async () => {
@@ -560,6 +534,8 @@ test("display notification sees every finished record", async (t) => {
 		});
 		ids.push(view.executionId);
 	}
+	assert.equal(owner.inspect(ids[0]!, unscoped)?.status, "exited");
+	assert.equal(owner.inspect(ids[2]!, unscoped)?.status, "exited");
 	const last = snapshots.at(-1) ?? [];
 	assert.equal(last.length, 3);
 	assert.equal(last.includes(ids[0]!), true);

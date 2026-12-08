@@ -3,12 +3,11 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { installedHostEnvironment } from "./installed-host-env.ts";
+import { installedHostEnvironment, utilLinuxScriptAvailable } from "./installed-host-env.ts";
 import { filesForLane, inventoryProblems } from "./test-lane-inventory.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const testsDirectory = join(root, "tests");
-const problems = inventoryProblems(testsDirectory);
+const problems = inventoryProblems();
 if (problems.length > 0) {
 	for (const problem of problems) console.error(problem);
 	console.error("Test lane inventory drift; assign each tests/*.test.ts entry explicitly.");
@@ -16,8 +15,8 @@ if (problems.length > 0) {
 }
 
 const lane = process.argv[2];
-const names = filesForLane(lane as "fast" | "isolated" | "host-optional" | "host-required" | "ui-required");
-if (!["fast", "isolated", "host-optional", "host-required", "ui-required"].includes(lane ?? "")) {
+const names = filesForLane(lane);
+if (!names) {
 	console.error("Usage: bun scripts/run-test-lane.ts fast|isolated|host-optional|host-required|ui-required");
 	process.exit(2);
 }
@@ -28,9 +27,9 @@ if (lane === "host-required" || lane === "ui-required") {
 	if (pi.status !== 0) { console.error("Installed Pi unavailable; required host lane cannot pass."); process.exit(1); }
 }
 if (lane === "ui-required") {
-	for (const path of ["/usr/bin/script", join(homedir(), ".pi/agent/npm/node_modules/pi-cc-extensions/extensions/index.ts")]) {
-		if (!existsSync(path)) { console.error(`Required UI prerequisite unavailable: ${path}`); process.exit(1); }
-	}
+	if (!utilLinuxScriptAvailable(env)) { console.error("Required UI prerequisite unavailable: util-linux script on child PATH"); process.exit(1); }
+	const cc = join(homedir(), ".pi/agent/npm/node_modules/pi-cc-extensions/extensions/index.ts");
+	if (!existsSync(cc)) { console.error(`Required UI prerequisite unavailable: ${cc}`); process.exit(1); }
 }
 const args = ["test", "--timeout", "120000", ...names.map(name => `./tests/${name}`)];
 if (lane === "ui-required") args.push("./tests/agents-ui-tui.e2e.ts");

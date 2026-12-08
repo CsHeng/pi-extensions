@@ -1,7 +1,3 @@
-
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); await ensureScopeMkdir("/tmp/src", { recursive: true }); });
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Check } from "typebox/value";
@@ -21,12 +17,6 @@ import {
 	THINKING_LEVELS,
 	isSafePathGrammar,
 	truncateUtf8,
-} from "../extensions/agents/contracts.ts";
-import type {
-	ChildCapabilityManifest,
-	EffectiveRouteV2,
-	RunTelemetryV2,
-	RunTelemetryV3,
 } from "../extensions/agents/contracts.ts";
 import { ROLES } from "../extensions/agents/roles.ts";
 import { InvokeAgentSchema } from "../extensions/agents/peer-tools.ts";
@@ -124,44 +114,12 @@ test("model-facing capability fields retain descriptions without freezing prose"
 	}
 });
 
-test("telemetry schema v2 freezes run counters, route attribution, and stable errors", () => {
-	const telemetry: RunTelemetryV2 = {
-		schemaVersion: TELEMETRY_SCHEMA_VERSION_V2,
-		runId: "run-1",
-		runDurationMs: 10,
-		requestedTasks: 2,
-		admittedTasks: 1,
-		requestedDependencyEdges: 1,
-		admittedDependencyEdges: 0,
-		explicitModelTasks: 1,
-		explicitThinkingTasks: 1,
-		launchedChildren: 1,
-		peakConcurrency: 1,
-		peakConcurrencyByRole: { explorer: 1, reviewer: 0, worker: 0 },
-	};
-	const routeEvidence: EffectiveRouteV2 = {
-		provider: "provider",
-		model: "model",
-		thinking: "high",
-		source: "user-config",
-		candidateIndex: 0,
-		executionProfileRequested: "fast",
-		thinkingProfileRequested: "deep",
-		selectionSource: "explicit-task",
-		modelOverrideRequested: true,
-		thinkingOverrideRequested: true,
-		executionProfileApplied: false,
-		thinkingProfileApplied: false,
-		profileFallbacks: [],
-	};
+test("telemetry wire versions, route attribution, phases and stable errors stay explicit", () => {
 	assert.equal(TELEMETRY_SCHEMA_VERSION_V2, 2);
+	assert.equal(TELEMETRY_SCHEMA_VERSION_V3, 3);
 	assert.equal(TELEMETRY_SCHEMA_VERSION, 4);
-	assert.equal(telemetry.schemaVersion, 2);
 	assert.deepEqual(ROUTE_SELECTION_SOURCES, ["role-default", "explicit-task"]);
 	assert.deepEqual(PROFILE_FALLBACKS, ["execution-role-default", "thinking-role-default"]);
-	assert.equal(telemetry.requestedDependencyEdges, 1);
-	assert.equal(routeEvidence.selectionSource, "explicit-task");
-	assert.equal(routeEvidence.source, "user-config");
 	assert.deepEqual(STABLE_TASK_ERROR_CODES, [
 		"invalid_access",
 		"unbounded_scope",
@@ -179,38 +137,6 @@ test("telemetry schema v2 freezes run counters, route attribution, and stable er
 		"child_exit_stalled",
 		"repository_root_unavailable",
 	]);
-	assert.equal("pathCount" in telemetry, false);
-	assert.equal("externalReadRootCount" in telemetry, false);
-	assert.equal("repositoryCount" in telemetry, false);
-});
-
-test("telemetry schema v3 adds start time, provenance, and optional effective caps", () => {
-	const unavailable: RunTelemetryV3 = {
-		schemaVersion: TELEMETRY_SCHEMA_VERSION_V3,
-		runId: "run-1",
-		runDurationMs: 10,
-		requestedTasks: 1,
-		admittedTasks: 1,
-		requestedDependencyEdges: 0,
-		admittedDependencyEdges: 0,
-		explicitModelTasks: 0,
-		explicitThinkingTasks: 0,
-		launchedChildren: 1,
-		peakConcurrency: 1,
-		peakConcurrencyByRole: { explorer: 1, reviewer: 0, worker: 0 },
-		startedAtMs: 1,
-		provenance: { available: false },
-	};
-	const available: RunTelemetryV3 = {
-		...unavailable,
-		provenance: { available: true, extensionEpoch: "ext-1", configurationEpoch: "cfg-1" },
-		effectiveMaxConcurrency: 10,
-		effectiveRoleConcurrency: { explorer: 4, reviewer: 4, worker: 2 },
-	};
-	assert.equal(unavailable.schemaVersion, 3);
-	assert.equal(unavailable.provenance.available, false);
-	assert.equal(available.provenance.available, true);
-	assert.equal("pathCount" in available, false);
 	assert.deepEqual(TASK_EXECUTION_PHASES, [
 		"queued",
 		"workspace-preparation",
@@ -234,15 +160,6 @@ test("path grammar and private capability manifests are exact and additive", () 
 	assert.equal(isSafePathGrammar("bad\u2029path"), false);
 	assert.equal(isSafePathGrammar("x".repeat(HARD_LIMITS.maxPathBytes)), true);
 	assert.equal(isSafePathGrammar("x".repeat(HARD_LIMITS.maxPathBytes + 1)), false);
-	const runtime: ChildCapabilityManifest = {
-		version: CHILD_CAPABILITY_MANIFEST_VERSION,
-		role: "explorer",
-		cwd: "/repo",
-		grants: [{ permission: "read", path: "/repo" }],
-		roots: [],
-	};
-	assert.equal(runtime.version, 5);
-	assert.equal(runtime.grants[0]?.permission, "read");
 });
 
 test("diagnostic and activity contracts are bounded and additive", () => {

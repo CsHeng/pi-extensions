@@ -104,8 +104,6 @@ function previewOf(message: { role: string; content?: unknown }): string {
 
 export interface HostHarnessOptions {
 	mode?: HostMode;
-	/** Bind the real public command wait as Pi CLI modes do. False characterizes an unbound SDK host. */
-	commandWait?: boolean;
 	trace?: Trace;
 	/** Extension factories in load order; settlement handlers run in this order. */
 	extensions?: ExtensionFactory[];
@@ -200,11 +198,11 @@ export async function createHostHarness(options: HostHarnessOptions = {}): Promi
 	const unsupportedCommand = async (): Promise<never> => { throw new Error("unrelated session-control command is outside the host fixture"); };
 	await session.bindExtensions({
 		mode: options.mode ?? "tui", onError: (error) => errors.push(error),
-		...(options.commandWait === false ? {} : { commandContextActions: {
+		commandContextActions: {
 			waitForIdle: () => session.waitForIdle(),
 			newSession: unsupportedCommand, fork: unsupportedCommand, navigateTree: unsupportedCommand,
 			switchSession: unsupportedCommand, reload: unsupportedCommand,
-		} }),
+		},
 	});
 
 	let disposed = false;

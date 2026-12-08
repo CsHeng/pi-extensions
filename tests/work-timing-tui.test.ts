@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { utilLinuxScriptAvailable } from "../scripts/installed-host-env.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cc = join(homedir(), ".pi/agent/npm/node_modules/pi-cc-extensions/extensions/index.ts");
@@ -12,10 +13,9 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 test("installed Pi and CC: one working writer publishes complete one-second samples", { timeout: 40_000 }, async t => {
-	try { await access(cc); await access("/usr/bin/script"); } catch {
-		t.skip("requires installed CC and util-linux script; no installation performed"); return;
-	}
 	const installedPath = (process.env.PATH ?? "").split(":").filter(entry => !entry.includes("node_modules/.bin")).join(":");
+	if (!utilLinuxScriptAvailable({ PATH: installedPath })) { t.skip("requires util-linux script on child PATH; no installation performed"); return; }
+	try { await access(cc); } catch { t.skip("requires installed CC; no installation performed"); return; }
 	if (spawnSync("pi", ["--version"], { env: { PATH: installedPath }, encoding: "utf8", timeout: 5_000 }).status !== 0) {
 		t.skip("requires installed Pi"); return;
 	}
@@ -80,8 +80,8 @@ test("installed Pi and CC: one working writer publishes complete one-second samp
 });
 
 for (const mode of ["timing-first", "notifications-first", "no-notifications"] as const) test(`installed Pi ${mode}: one interaction spans real Bash and Agent lifetimes and idle result handoffs`, { timeout: 40_000 }, async t => {
-	try { await access("/usr/bin/script"); } catch { t.skip("requires util-linux script"); return; }
 	const installedPath = (process.env.PATH ?? "").split(":").filter(entry => !entry.includes("node_modules/.bin")).join(":");
+	if (!utilLinuxScriptAvailable({ PATH: installedPath })) { t.skip("requires util-linux script on child PATH; no installation performed"); return; }
 	if (spawnSync("pi", ["--version"], { env: { PATH: installedPath }, timeout: 5000 }).status !== 0) { t.skip("requires installed Pi"); return; }
 	const base = await mkdtemp(join(tmpdir(), "work-timing-async-"));
 	const agent = join(base, "agent"); await mkdir(agent);
@@ -155,8 +155,8 @@ for (const mode of ["timing-first", "notifications-first", "no-notifications"] a
 });
 
 test("installed Pi: request timing lands before the assistant message and footer metrics move only at persistence", { timeout: 40_000 }, async t => {
-	try { await access("/usr/bin/script"); } catch { t.skip("requires util-linux script"); return; }
 	const installedPath = (process.env.PATH ?? "").split(":").filter(entry => !entry.includes("node_modules/.bin")).join(":");
+	if (!utilLinuxScriptAvailable({ PATH: installedPath })) { t.skip("requires util-linux script on child PATH; no installation performed"); return; }
 	if (spawnSync("pi", ["--version"], { env: { PATH: installedPath }, timeout: 5000 }).status !== 0) { t.skip("requires installed Pi"); return; }
 	const base = await mkdtemp(join(tmpdir(), "metric-lanes-"));
 	const agent = join(base, "agent"); await mkdir(agent);

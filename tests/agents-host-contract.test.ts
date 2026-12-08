@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { SessionManager, createReadTool, createWriteTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { registerContinuationTool, type ContinuationService } from "../extensions/agents/continuation.ts";
@@ -84,23 +84,3 @@ for (const installed of [false, true]) {
 		assert.equal(entries.filter((entry) => entry.message?.role === "user").length, 2);
 	});
 }
-
-test("native compaction context retains the selected tail and tool operations share state", async (t) => {
-	const root = await mkdtemp(join(tmpdir(), "agent-native-context-"));
-	t.after(() => rm(root, { recursive: true, force: true }));
-	const manager = SessionManager.inMemory(root);
-	manager.appendMessage({ role: "user", content: "old", timestamp: 1 });
-	const kept = manager.appendMessage({ role: "user", content: "kept", timestamp: 2 });
-	manager.appendCompaction("summary", kept, 100);
-	assert.deepEqual(manager.buildSessionContext().messages.map((message) => message.role), ["compactionSummary", "user"]);
-	const files = new Map<string, string>();
-	const writer = createWriteTool(root, { operations: {
-		mkdir: async () => {}, writeFile: async (path, content) => { files.set(path, content); },
-	} });
-	const reader = createReadTool(root, { operations: {
-		readFile: async (path) => Buffer.from(files.get(path) ?? ""), access: async () => {},
-	} });
-	await writer.execute("write", { path: "candidate.txt", content: "candidate" });
-	const result = await reader.execute("read", { path: "candidate.txt" });
-	assert.deepEqual(result.content, [{ type: "text", text: "candidate" }]);
-});

@@ -1,7 +1,3 @@
-
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); await ensureScopeMkdir("/tmp/src", { recursive: true }); });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
@@ -20,10 +16,13 @@ import { PEER_TOOL_NAMES } from "../extensions/agents/peer-protocol.ts";
 import type { SessionActionResult } from "../extensions/agents/session-contracts.ts";
 
 const exec = promisify(execFile);
-const fixtureRepo = await mkdtemp(join(tmpdir(), "agent-adapter-repo-"));
+const fixtureRoot = await mkdtemp(join(tmpdir(), "agent-adapter-"));
+const fixtureRepo = join(fixtureRoot, "repo");
+const readScope = join(fixtureRoot, "scope");
+const otherReadScope = join(fixtureRoot, "src");
+await Promise.all([fixtureRepo, readScope, otherReadScope].map(path => mkdir(path)));
 await exec("git", ["init", "-q", fixtureRepo]);
-after(() => rm(fixtureRepo, { recursive: true, force: true }));
-
+after(() => rm(fixtureRoot, { recursive: true, force: true }));
 
 interface Harness {
 	execute: ReturnType<typeof engineDriver>;
@@ -168,7 +167,7 @@ test("an observed child stays observed after close", async (t) => {
 	t.after(async () => { await service.shutdown(); await rm(base, { recursive: true, force: true }); });
 	const ctx = { ...context(), mode: "rpc", signal: new AbortController().signal, isIdle: () => true, hasPendingMessages: () => false, waitForIdle: async () => {} };
 	for (const handler of state.handlers.get("agent_start") ?? []) await handler({}, ctx);
-	const created = detailsOf(await state.execute("create", createInput("closeObserved", [{ id: "scan", role: "explorer", objective: "inspect", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, undefined, ctx));
+	const created = detailsOf(await state.execute("create", createInput("closeObserved", [{ id: "scan", role: "explorer", objective: "inspect", access: [{ permission: "read", scope: readScope }] }]), undefined, undefined, ctx));
 	assert.equal(created.status, "accepted", JSON.stringify(created.error ?? created));
 	const joined = detailsOf(await state.execute("join", { action: "join", runId: created.runId }, undefined, undefined, ctx));
 	service.acknowledge(joined);
@@ -193,12 +192,12 @@ test("joined results and later terminals do not use a producer-owned model wake"
 	state.pi.sendUserMessage = () => { sent.push("user"); };
 	for (const handler of state.handlers.get("agent_start") ?? []) await handler({}, ctx);
 	let updates = 0;
-	const receipt = await state.execute("dispatch", createInput("wake", ["fast", "slow"].map(id => ({ id, role: "explorer", objective: "inspect", access: [{ permission: "read", scope: "/tmp/scope" }] }))), undefined, () => { updates++; }, ctx);
+	const receipt = await state.execute("dispatch", createInput("wake", ["fast", "slow"].map(id => ({ id, role: "explorer", objective: "inspect", access: [{ permission: "read", scope: readScope }] }))), undefined, () => { updates++; }, ctx);
 	assert.equal(receipt.details.status, "accepted"); releaseFast(); await terminal; await new Promise(resolve => setImmediate(resolve)); assert.equal(sent.length, 0);
 	releaseSlow(); const joined = await state.execute("join", { action: "join", runId: receipt.details.runId }, undefined, undefined, ctx);
 	for (const handler of state.handlers.get("tool_execution_end") ?? []) await handler({ toolName: PEER_TOOL_NAMES.wait, result: joined, isError: false }, ctx);
 	assert.equal(sent.length, 0); assert.equal(updates, 0);
-	const next = await state.execute("next", createInput("nextwake", [{ id: "next", role: "explorer", objective: "inspect", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, undefined, ctx);
+	const next = await state.execute("next", createInput("nextwake", [{ id: "next", role: "explorer", objective: "inspect", access: [{ permission: "read", scope: readScope }] }]), undefined, undefined, ctx);
 	await nextDone; await new Promise(resolve => setImmediate(resolve));
 	assert.equal(sent.length, 0, "the executor publishes facts and does not wake the model");
 	const joinedNext = await state.execute("join-next", { action: "join", runId: next.details.runId }, undefined, undefined, ctx);
@@ -242,7 +241,7 @@ test("status and managed create route across all accessible models without readi
 	await status.commands.get("agents").handler("", ctx);
 	assert.match(ctx.notifications[0]?.message ?? "", /explorer \(package\)=synthetic\/outside-cycle:low/);
 	const result = await state.execute("all-models", {
-		...createInput("allmodels", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]),
+		...createInput("allmodels", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]),
 		mode: "foreground",
 	}, undefined, undefined, ctx);
 	assert.equal(result.details.status, "succeeded", JSON.stringify(result.details));
@@ -271,7 +270,7 @@ test("untrusted projects fail before a child or repository probe starts", async 
 			async lstat() { probes += 1; throw new Error("probed"); },
 		},
 	});
-	const result = await state.execute("call", createInput("trust", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, undefined, context(false));
+	const result = await state.execute("call", createInput("trust", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]), undefined, undefined, context(false));
 	const details = detailsOf(result);
 	assert.equal("isError" in result, false);
 	assert.match(result.content[0].text, /project_trust_required/);
@@ -294,8 +293,8 @@ test("trusted graph inherits the parent route, approves the child, and passes pr
 	});
 	const updates: string[] = [];
 	const result = await state.execute("call", createInput("graph", [
-		{ id: "a", role: "explorer", objective: "a", access: [{ permission: "read", scope: "/tmp/scope" }] },
-		{ id: "b", role: "reviewer", objective: "b", access: [{ permission: "read", scope: "/tmp/scope" }], dependsOn: ["a"] },
+		{ id: "a", role: "explorer", objective: "a", access: [{ permission: "read", scope: readScope }] },
+		{ id: "b", role: "reviewer", objective: "b", access: [{ permission: "read", scope: readScope }], dependsOn: ["a"] },
 	]), undefined, (update: any) => updates.push(update.content[0].text), context());
 	const details = detailsOf(result);
 	assert.equal(details.status, "succeeded");
@@ -318,7 +317,7 @@ test("child activity reaches host progress before settlement without leaking dia
 		},
 	});
 	const updates: string[] = [];
-	const result = await state.execute("call", createInput("progress", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, (update: any) => updates.push(update.content[0].text), context());
+	const result = await state.execute("call", createInput("progress", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]), undefined, (update: any) => updates.push(update.content[0].text), context());
 	assert.equal(detailsOf(result).status, "succeeded");
 	assert.ok(updates.some((message) => /↑1\.2k ↓30 CH0\.0% \$0\.010 tool=read/.test(message)));
 	assert.ok(updates.every((message) => !/agent-sessions|private|jsonl/.test(message)));
@@ -326,10 +325,11 @@ test("child activity reaches host progress before settlement without leaking dia
 });
 
 test("request duration spans configuration admission and child work", async (t) => {
-	let now = 0;
+	const start = Date.now();
+	let now = start;
+	t.mock.method(Date, "now", () => now);
 	const { state } = await registered(t, {
-		now: () => now,
-		loadConfig: async () => { now += 10; return { config: defaultConfig() }; },
+		loadConfig: async () => { now = start + 10; return { config: defaultConfig() }; },
 		runChild: async (options) => {
 			options.onChildStarted?.();
 			now += 30;
@@ -337,10 +337,9 @@ test("request duration spans configuration admission and child work", async (t) 
 			return successful(options.task);
 		},
 	});
-	const details = detailsOf(await state.execute("clock", createInput("clock", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, undefined, context()));
+	const details = detailsOf(await state.execute("clock", createInput("clock", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]), undefined, undefined, context()));
 	assert.equal(details.status, "succeeded");
-	assert.ok((details.requestTelemetry?.durationMs ?? 0) >= 40);
-	assert.equal(details.requestTelemetry?.launchedChildren, 1);
+	assert.equal(details.requestTelemetry?.durationMs, 40);
 });
 
 test("a failed predecessor does not launch its dependent", async (t) => {
@@ -356,8 +355,8 @@ test("a failed predecessor does not launch its dependent", async (t) => {
 		},
 	});
 	const details = detailsOf(await state.execute("call", createInput("blocked", [
-		{ id: "first", role: "explorer", objective: "first", access: [{ permission: "read", scope: "/tmp/scope" }] },
-		{ id: "blocked", role: "reviewer", objective: "blocked", access: [{ permission: "read", scope: "/tmp/scope" }], dependsOn: ["first"] },
+		{ id: "first", role: "explorer", objective: "first", access: [{ permission: "read", scope: readScope }] },
+		{ id: "blocked", role: "reviewer", objective: "blocked", access: [{ permission: "read", scope: readScope }], dependsOn: ["first"] },
 	]), undefined, undefined, context()));
 	assert.equal(details.status, "failed");
 	assert.deepEqual(launched, ["first"]);
@@ -391,7 +390,7 @@ test("task semantic profiles are projected into route resolution without plan co
 		id: "scan",
 		role: "explorer",
 		objective: "scan",
-		access: [{ permission: "read", scope: "/tmp/scope" }],
+		access: [{ permission: "read", scope: readScope }],
 		executionProfile: "deep",
 		thinkingProfile: "deep",
 	}]), undefined, undefined, context(true, [parentModel, deepModel])));
@@ -415,8 +414,8 @@ test("mixed explicit and default routes keep selection sources on the managed re
 		},
 	});
 	const details = detailsOf(await state.execute("call", createInput("routes", [
-		{ id: "explicit", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }], model: "Explicit 4.6", thinking: "high" },
-		{ id: "default", role: "reviewer", objective: "review", access: [{ permission: "read", scope: "/tmp/scope" }] },
+		{ id: "explicit", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }], model: "Explicit 4.6", thinking: "high" },
+		{ id: "default", role: "reviewer", objective: "review", access: [{ permission: "read", scope: readScope }] },
 	]), undefined, undefined, context(true, [parentModel, explicitModel])));
 	assert.equal(details.status, "succeeded");
 	assert.equal(seen.size, 2);
@@ -445,9 +444,9 @@ test("explicit route success and failure leave the user route file byte-identica
 		},
 	});
 	const ctx = context(true, [parentModel, explicitModel]);
-	const success = detailsOf(await state.execute("success", createInput("explicit", [{ id: "explicit", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }], model: "Explicit 4.6", thinking: "high" }]), undefined, undefined, ctx));
+	const success = detailsOf(await state.execute("success", createInput("explicit", [{ id: "explicit", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }], model: "Explicit 4.6", thinking: "high" }]), undefined, undefined, ctx));
 	assert.equal(success.sessions[0]?.result?.route?.selectionSource, "explicit-task");
-	const failure = detailsOf(await state.execute("failure", createInput("missing", [{ id: "missing", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }], model: "missing-model", thinking: "high" }]), undefined, undefined, ctx));
+	const failure = detailsOf(await state.execute("failure", createInput("missing", [{ id: "missing", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }], model: "missing-model", thinking: "high" }]), undefined, undefined, ctx));
 	assert.equal(failure.error?.code, "model_not_found");
 	assert.equal(failure.requestTelemetry?.launchedChildren, 0);
 	assert.equal(calls, 1);
@@ -468,8 +467,8 @@ test("rejected graphs fail before configuration or child launch", async (t) => {
 		},
 	});
 	const details = detailsOf(await state.execute("call", createInput("cycle", [
-		{ id: "a", role: "explorer", objective: "a", access: [{ permission: "read", scope: "/tmp/scope" }], dependsOn: ["b"] },
-		{ id: "b", role: "reviewer", objective: "b", access: [{ permission: "read", scope: "/tmp/scope" }], dependsOn: ["a"] },
+		{ id: "a", role: "explorer", objective: "a", access: [{ permission: "read", scope: readScope }], dependsOn: ["b"] },
+		{ id: "b", role: "reviewer", objective: "b", access: [{ permission: "read", scope: readScope }], dependsOn: ["a"] },
 	]), undefined, undefined, context()));
 	assert.equal(details.error?.code, "dependency_cycle");
 	assert.equal(details.requestTelemetry?.launchedChildren, 0);
@@ -493,7 +492,7 @@ test("a concurrent duplicate submission returns its receipt without launching an
 			return { ...successful(options.task), route: options.route };
 		},
 	});
-	const input = createInput("busy", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]);
+	const input = createInput("busy", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]);
 	const first = state.execute("first", input, undefined, undefined, context());
 	await childStarted;
 	const second = detailsOf(await state.execute("first", input, undefined, undefined, context()));
@@ -546,7 +545,7 @@ test("session shutdown waits for the aborted run before a later create", async (
 			});
 		},
 	});
-	const execution = state.execute("call", createInput("abort", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, undefined, context());
+	const execution = state.execute("call", createInput("abort", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]), undefined, undefined, context());
 	await started;
 
 	let shutdownSettled = false;
@@ -563,10 +562,10 @@ test("session shutdown waits for the aborted run before a later create", async (
 	const settled = detailsOf(await state.execute("inspect-shutdown", { action: "inspect", runId: result.runId }, undefined, undefined, context()));
 	assert.equal(settled.status, "aborted");
 
-	const closed = detailsOf(await state.execute("closed", createInput("closed", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, undefined, context()));
+	const closed = detailsOf(await state.execute("closed", createInput("closed", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]), undefined, undefined, context()));
 	assert.equal(closed.error?.code, "supervisor_closed");
 	for (const handler of state.handlers.get("session_start") ?? []) await handler({}, context());
-	const next = detailsOf(await state.execute("next", createInput("next", [{ id: "scannext", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]), undefined, undefined, context()));
+	const next = detailsOf(await state.execute("next", createInput("next", [{ id: "scannext", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]), undefined, undefined, context()));
 	assert.equal(next.status, "succeeded");
 	assert.equal(childRuns, 2);
 });
@@ -641,7 +640,7 @@ test("sibling, non-Git, unsafe, and invalid external roots fail without child wo
 	t.after(async () => rm(plain, { recursive: true, force: true }));
 	for (const [cwd, tasks, code, configBeforeAdmit, requestId] of [
 		[current, [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "bad\0path" }] }], "invalid_access", false, "badpath"],
-		[current, [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }], externalReadRoots: [join(current, "src")] }], "invalid_session_request", false, "removedfield"],
+		[current, [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }], externalReadRoots: [join(current, "src")] }], "invalid_session_request", false, "removedfield"],
 	] as const) {
 		let configCalls = 0;
 		let childCalls = 0;
@@ -679,10 +678,10 @@ test("projected prompt bounds reject the whole batch before config or launch", a
 			return successful(options.task);
 		},
 	});
-	const predecessors = Array.from({ length: 8 }, (_, index) => ({ id: `p${index}`, role: "explorer" as const, objective: "p", access: [{ permission: "read", scope: "/tmp/scope" }] }));
+	const predecessors = Array.from({ length: 8 }, (_, index) => ({ id: `p${index}`, role: "explorer" as const, objective: "p", access: [{ permission: "read", scope: readScope }] }));
 	const details = detailsOf(await state.execute("call", createInput("prompt", [
 		...predecessors,
-		{ id: "oversized", role: "reviewer", objective: "review", access: [{ permission: "read", scope: "/tmp/scope" }], dependsOn: predecessors.map((task) => task.id) },
+		{ id: "oversized", role: "reviewer", objective: "review", access: [{ permission: "read", scope: readScope }], dependsOn: predecessors.map((task) => task.id) },
 	]), undefined, undefined, context()));
 	assert.equal(details.error?.code, "prompt_too_large");
 	assert.ok(8 * HARD_LIMITS.maxPredecessorOutputBytes + "review".length > HARD_LIMITS.maxPromptBytes);
@@ -709,8 +708,8 @@ test("explorer and reviewer external roots reach only task and capability fields
 		},
 	});
 	const result = await state.execute("call", createInput("external", [
-		{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: ["/tmp/scope", siblingFile] }] },
-		{ id: "review", role: "reviewer", objective: "review", access: [{ permission: "read", scope: ["/tmp/src", siblingFile] }] },
+		{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: [readScope, siblingFile] }] },
+		{ id: "review", role: "reviewer", objective: "review", access: [{ permission: "read", scope: [otherReadScope, siblingFile] }] },
 	]), undefined, (update: any) => updates.push(update.content[0].text), context(true, [parentModel], current));
 	const details = detailsOf(result);
 	assert.equal(details.status, "succeeded", JSON.stringify(details.sessions.map(view => ({ error: view.requestError, resultError: view.result?.error }))));
@@ -737,7 +736,7 @@ test("managed TUI progress publishes route and actual launches; replay publishes
 		return { ...successful(options.task), route: options.route };
 	} });
 	const ctx = { ...context(), mode: "tui" };
-	const input = { ...createInput("observer", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }]), mode: "foreground" };
+	const input = { ...createInput("observer", [{ id: "scan", role: "explorer", objective: "scan", access: [{ permission: "read", scope: readScope }] }]), mode: "foreground" };
 	const first = await state.execute("call", input, undefined, undefined, ctx);
 	assert.equal(first.details.status, "succeeded");
 	assert.ok(snapshots.some(value => value.activeChildren === 1));
@@ -750,7 +749,7 @@ test("managed TUI progress publishes route and actual launches; replay publishes
 	const replay = await state.execute("call", input, undefined, undefined, ctx);
 	assert.equal(replay.details.requestTelemetry?.launchedChildren, 0);
 	assert.equal(snapshots.length, length);
-	const second = await state.execute("second", { ...createInput("second", [{ id: "other", role: "reviewer", objective: "other", access: [{ permission: "read", scope: "/tmp/scope" }] }]), mode: "foreground" }, undefined, undefined, ctx);
+	const second = await state.execute("second", { ...createInput("second", [{ id: "other", role: "reviewer", objective: "other", access: [{ permission: "read", scope: readScope }] }]), mode: "foreground" }, undefined, undefined, ctx);
 	assert.equal(second.details.status, "succeeded");
 	assert.ok(snapshots[length]!.revision > snapshots[length - 1]!.revision, "revisions must increase across runs in one generation");
 	assert.equal(snapshots[length]!.generation, snapshots[0]!.generation);

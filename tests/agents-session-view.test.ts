@@ -1,7 +1,3 @@
-
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); await ensureScopeMkdir("/tmp/src", { recursive: true }); });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -78,7 +74,7 @@ async function rootFixture(t: test.TestContext) {
 }
 
 async function allocateFixture(store: ManagedSessionStore, repo: string, requestId: string, tasks = 1) {
-	const graph = validateGraphStructure({ tasks: Array.from({ length: tasks }, (_, index) => ({ id: `${requestId}t${index}`, role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] })) });
+	const graph = validateGraphStructure({ tasks: Array.from({ length: tasks }, (_, index) => ({ id: `${requestId}t${index}`, role: "explorer", objective: "scan", access: [{ permission: "read", scope: repo }] })) });
 	if (!graph.ok) throw new Error("fixture");
 	return store.allocate({ repo, parentSessionId: "parent-session", anchor: "anchor", branch: ["anchor"] }, requestId, graph.tasks);
 }
@@ -397,7 +393,7 @@ test("core lifecycle integrates inventory, invalidation, live/history transition
 	const f = await serviceFixture(t);
 	const ctx = contextFixture(f.repo);
 	const query = (page = 0) => f.service.sessionView({ version: 5, requestId: `ui-${page}-${f.counts.inventory}`, page }, ctx);
-	const created = await f.service.execute({ action: "create", mode: "foreground", tasks: [{ id: "task", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }] }, ctx, undefined, undefined, "run1");
+	const created = await f.service.execute({ action: "create", mode: "foreground", tasks: [{ id: "task", role: "explorer", objective: "scan", access: [{ permission: "read", scope: f.repo }] }] }, ctx, undefined, undefined, "run1");
 	assert.equal(created.status, "succeeded");
 	const handle = created.sessions[0]!.handle;
 	let reply = await query();
@@ -412,14 +408,14 @@ test("core lifecycle integrates inventory, invalidation, live/history transition
 	assert.equal(row.latestOutcome, "succeeded");
 	assert.equal(row.acceptedEpisodes, 1);
 	assert.equal(row.recordedUsage.assistantTurns, 1);
-	const stale = (await f.service.execute({ action: "create", mode: "foreground", tasks: [{ id: "taskb", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }] }, ctx, undefined, undefined, "run2")).sessions[0]!.handle;
+	const stale = (await f.service.execute({ action: "create", mode: "foreground", tasks: [{ id: "taskb", role: "explorer", objective: "scan", access: [{ permission: "read", scope: f.repo }] }] }, ctx, undefined, undefined, "run2")).sessions[0]!.handle;
 	await f.store.withSession(stale, { repo: f.repo, parentSessionId: "parent-session", anchor: "anchor", branch: ["anchor"] }, async record => { record.state = "running"; await f.store.save(record); });
 	const reloaded = await new SessionViewBuilder({ store: f.store }).build({ version: 5, requestId: "ui-reload", page: 0 }, scope(ownerOf(f.repo)));
 	assert.equal(reloaded.live.length, 0);
 	assert.equal(reloaded.history.rows.find(entry => entry.handle === stale)!.state, "running");
 	assert.equal(reloaded.summary!.states.running, 1);
 	f.holdChild();
-	const asyncRun = await f.service.execute({ action: "create", tasks: [{ id: "taskc", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }] }, ctx, undefined, undefined, "run3");
+	const asyncRun = await f.service.execute({ action: "create", tasks: [{ id: "taskc", role: "explorer", objective: "scan", access: [{ permission: "read", scope: f.repo }] }] }, ctx, undefined, undefined, "run3");
 	assert.equal(asyncRun.status, "accepted");
 	const liveHandle = asyncRun.sessions[0]!.handle;
 	await until(() => f.service.liveObserverTasks().length === 1);
@@ -445,7 +441,7 @@ test("core lifecycle integrates inventory, invalidation, live/history transition
 	assert.equal(reply.usage!.assistantTurns, 4);
 	assert.equal(reply.usage!.usage.input, 20);
 	const scans = f.counts.inventory;
-	const replay = await f.service.execute({ action: "create", mode: "foreground", tasks: [{ id: "task", role: "explorer", objective: "scan", access: [{ permission: "read", scope: "/tmp/scope" }] }] }, ctx, undefined, undefined, "run1");
+	const replay = await f.service.execute({ action: "create", mode: "foreground", tasks: [{ id: "task", role: "explorer", objective: "scan", access: [{ permission: "read", scope: f.repo }] }] }, ctx, undefined, undefined, "run1");
 	assert.equal(replay.status, "succeeded");
 	reply = await query();
 	assert.equal(f.counts.inventory, scans, "replay is not an invalidation");

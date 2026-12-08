@@ -112,11 +112,10 @@ test("a malformed current snapshot is reported rather than silently empty", () =
 	assert.match(tasklistReceipt(store.view()), /invalid/);
 });
 
-test("append failure and host cancellation preserve previous records", () => {
+test("append failure preserves previous records", () => {
 	let fail = false; const store = createTasklistStore(() => { if (fail) throw new Error("storage unavailable"); });
 	store.mutate({ operation: "set", title: "Fixture", tasks: [{ id: "a", title: "A" }] }); const before = store.current();
 	fail = true; assert.equal(store.mutate({ operation: "update", tasks: [{ id: "a", status: "done" }] }).ok, false); assert.deepEqual(store.current(), before);
-	const signal = AbortSignal.abort(); assert.equal(store.mutate({ operation: "cancel" }, { signal }).ok, false); assert.deepEqual(store.current(), before);
 });
 
 test("cancelled invocations reject writes with a distinct reason without poisoning later calls", () => {

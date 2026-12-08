@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { utilLinuxScriptAvailable } from "../scripts/installed-host-env.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 for (const theme of ["dark", "light"]) test(`installed Pi ${theme}: real tasklist progress, grey strike, list and replay`, { timeout: 45_000 }, async t => {
- try { await access("/usr/bin/script"); } catch { t.skip("util-linux script unavailable; no install performed"); return; }
+ if (!utilLinuxScriptAvailable()) { t.skip("requires util-linux script on child PATH; no installation performed"); return; }
  const version = spawnSync("pi", ["--version"], { encoding: "utf8", timeout: 5_000 });
  if (version.status !== 0) { t.skip("installed Pi unavailable"); return; }
  const base = await mkdtemp(join(tmpdir(), "tasklist-progress-tui-"));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,10 +18,7 @@ import { ManagedSessionStore } from "../extensions/agents/managed-sessions.ts";
 import { createHostHarness, createTrace, waitForTrace } from "./fixtures/host-fixture.ts";
 
 for (const consumerFirst of [false, true]) test(`actual three-producer co-load (consumer first: ${consumerFirst})`, { timeout: 20_000 }, async t => {
-	const base = await mkdtemp(join(tmpdir(), "loop-coload-"));
-	const scope = join(base, "scope");
-	await mkdir(scope);
-	await mkdir(join(base, "children"));
+	const storage = await mkdtemp(join(tmpdir(), "loop-coload-"));
 	let releaseChild!: () => void;
 	const childGate = new Promise<void>(resolve => { releaseChild = resolve; });
 	let shell!: BashExecutionOwner;
@@ -34,7 +31,7 @@ for (const consumerFirst of [false, true]) test(`actual three-producer co-load (
 		shell = createBashExecutionOwner({ operations: createLocalBashOperations(), onEvent: event => pi.events.emit(BASH_EXECUTION_EVENT, event) });
 		bindAsyncBash(pi, shell);
 		children = registerContinuationTool(pi, {
-			store: new ManagedSessionStore(join(base, "children")),
+			store: new ManagedSessionStore(storage),
 			loadConfig: async () => ({ config: defaultConfig() }),
 			runChild: async options => {
 				options.onChildStarted?.();
@@ -59,13 +56,13 @@ for (const consumerFirst of [false, true]) test(`actual three-producer co-load (
 		await shell.shutdown();
 		await children.shutdown();
 		await h.dispose();
-		await rm(base, { recursive: true, force: true });
+		await rm(storage, { recursive: true, force: true });
 	});
 	const tool = (name: string, args: unknown) => fauxAssistantMessage(fauxToolCall(name, args as never));
 	h.faux.setResponses([
 		tool("tasklist", { operation: "set", title: "Co-load", tasks: [{ id: "task", title: "Work", status: "doing" }] }),
 		tool("bash", { command: "sleep 30", background: true }),
-		tool("invoke_agent", { name: "child", role: "explorer", prompt: "Read", access: [{ permission: "read", scope }] }),
+		tool("invoke_agent", { name: "child", role: "explorer", prompt: "Read", access: [{ permission: "read", scope: h.workDir }] }),
 		tool("tasklist", { operation: "update", tasks: [{ id: "task", note: "Waiting for actual results" }] }),
 		fauxAssistantMessage("yield"),
 		fauxAssistantMessage("shell completion observed while child remains"),

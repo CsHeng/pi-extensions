@@ -1,7 +1,3 @@
-
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); await ensureScopeMkdir("/tmp/src", { recursive: true }); });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -41,7 +37,7 @@ async function fixture(t: test.TestContext, runner: (options: ChildRunOptions) =
 	t.after(async () => { await service.shutdown(); for (const view of await service.contextIndex(ctx)) await service.execute({ action: "close", handle: view.handle, expectedEpisode: view.episode, disposition: "discard" }, ctx); await rm(base, { recursive: true, force: true }); });
 	return { repo, ctx, store, service, events, wakes, config };
 }
-let writeRoot = "/tmp/scope";
+let writeRoot: string;
 const task = (id: string): import("../extensions/agents/contracts.ts").AgentTask => ({ id, role: "worker", objective: "change source", access: [{ permission: "write", scope: writeRoot }] });
 
 test("foreground and join budget expiry release observation, preserve one execution and restore its wake", async t => {

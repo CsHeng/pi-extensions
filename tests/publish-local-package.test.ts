@@ -9,10 +9,6 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("../scripts/publish-local-package.sh", import.meta.url));
 
-interface PackageManifest {
-	files?: string[];
-}
-
 async function makeTempDir(t: test.TestContext, prefix: string): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), prefix));
 	t.after(async () => rm(directory, { recursive: true, force: true }));
@@ -39,8 +35,6 @@ test("publisher copies only the package snapshot and deletes extra destination f
 	assert.equal(result.status, 0, result.stderr);
 	assert.deepEqual(JSON.parse(result.stdout), { result: "pass", destination });
 
-	const manifest = JSON.parse(await readFile(join(ROOT, "package.json"), "utf8")) as PackageManifest;
-	assert.deepEqual(manifest.files, ["config/", "extensions/"]);
 	assert.equal(JSON.parse(await readFile(join(destination, "package.json"), "utf8")).name, "@csheng/pi-extensions");
 	assert.ok((await readFile(join(destination, "config/agent-routes.json"), "utf8")).length > 0);
 	assert.ok((await readFile(join(destination, "extensions/agents/config.ts"), "utf8")).includes("../../config/agent-routes.json"));

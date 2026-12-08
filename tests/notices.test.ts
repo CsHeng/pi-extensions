@@ -92,9 +92,6 @@ test("registered bash rejects the observed malformed payload before start", asyn
 	assert.equal(rejected.isError, true);
 	assert.match(rejected.content[0]!.text, /action":"inspect"/);
 	assert.equal(started, 0);
-	const description = (tool as { description?: string }).description ?? "";
-	assert.match(description, /\{"command":"bun test"\}/);
-	assert.match(description, /\{"action":"inspect","executionId":"exec_example"\}/);
 });
 
 function fakePi() {

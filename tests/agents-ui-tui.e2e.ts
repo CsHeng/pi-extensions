@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { utilLinuxScriptAvailable } from "../scripts/installed-host-env.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const packageRoot = process.env.PI_EXTENSIONS_UI_PACKAGE_ROOT ?? root;
@@ -17,8 +18,8 @@ const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 type Frame = { sequence: number; width: number; lines: string[] };
 
 async function host(t: test.TestContext, history: boolean, panels = false, tuiMode: "regular" | "fullscreen" = "fullscreen") {
-	try { await access("/usr/bin/script"); } catch { t.skip("requires util-linux script; no installation performed"); return; }
 	const installedDirs = (process.env.PATH ?? "").split(":").filter(entry => entry.length > 0 && !entry.includes("node_modules/.bin"));
+	if (!utilLinuxScriptAvailable({ PATH: installedDirs.join(":") })) { t.skip("requires util-linux script on child PATH; no installation performed"); return; }
 	let installedPi = false;
 	for (const dir of installedDirs) { try { await access(join(dir, "pi"), constants.X_OK); installedPi = true; break; } catch {} }
 	if (!installedPi) { t.skip("no installed pi outside node_modules/.bin"); return; }

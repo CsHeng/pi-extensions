@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, readFile, rename, rm, chmod, symlink, readlink, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -190,8 +190,13 @@ test("a substituted sibling path cannot be discarded with another task registrat
 	await inspectGitWorkspace(a); await inspectGitWorkspace(b);
 });
 test("non-UTF8 path names fail explicitly instead of being silently reinterpreted", async t => {
-	const f = await fixture(t); const file = Buffer.concat([Buffer.from(`${f.repo}/`), Buffer.from([0xff])]);
-	await writeFile(file, "opaque filename"); await assert.rejects(captureGitInput(f.repo), { code: "unsupported_path_encoding" });
+	const f = await fixture(t);
+	const blob = await git(f.repo, "rev-parse", ":main.txt");
+	// Git can record the raw byte even on filesystems that require UTF-8 names.
+	execFileSync("git", ["-C", f.repo, "update-index", "-z", "--index-info"], {
+		env: env(), input: Buffer.from(`100644 ${blob}\t\xff\0`, "latin1"),
+	});
+	await assert.rejects(captureGitInput(f.repo), { code: "unsupported_path_encoding" });
 });
 test("external symlinks are reported rather than imported into source input", async t => {
 	const f = await fixture(t); await symlink("../elsewhere", join(f.repo, "escape")); await assert.rejects(captureGitInput(f.repo), { code: "unsupported_external_symlink" });

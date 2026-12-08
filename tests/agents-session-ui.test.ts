@@ -1,7 +1,3 @@
-
-import { before as ensureScopeBefore } from "node:test";
-import { mkdir as ensureScopeMkdir } from "node:fs/promises";
-ensureScopeBefore(async () => { await ensureScopeMkdir("/tmp/scope", { recursive: true }); await ensureScopeMkdir("/tmp/src", { recursive: true }); });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, rm, readdir, readFile } from "node:fs/promises";
@@ -53,7 +49,7 @@ test("37 retained handles and 49 episodes survive real core-to-overlay paging an
 	const owner = { repo, parentSessionId: "composed-parent", anchor: "anchor", branch: ["anchor"] };
 	const seeded: string[] = [];
 	for (let index = 0; index < 27; index++) {
-		const graph = validateGraphStructure({ tasks: [{ id: `seed${index}`, role: "explorer", access: [{ permission: "read", scope: "/tmp/scope" }], objective: "synthetic history" }] });
+		const graph = validateGraphStructure({ tasks: [{ id: `seed${index}`, role: "explorer", access: [{ permission: "read", scope: repo }], objective: "synthetic history" }] });
 		assert.ok(graph.ok);
 		if (!graph.ok) throw new Error("fixture");
 		const record = (await store.allocate(owner, `seed${index}`, graph.tasks)).records[0]!;
@@ -100,7 +96,7 @@ test("37 retained handles and 49 episodes survive real core-to-overlay paging an
 	const mounted = mount();
 	t.after(async () => { release(); await mounted.event("session_shutdown"); });
 	await mounted.event("session_start");
-	const created = await mounted.service.execute({ action: "create", tasks: Array.from({ length: 10 }, (_, index) => ({ id: `live${index}`, role: "explorer", objective: "synthetic live", access: [{ permission: "read", scope: "/tmp/scope" }] })) }, mounted.ctx);
+	const created = await mounted.service.execute({ action: "create", tasks: Array.from({ length: 10 }, (_, index) => ({ id: `live${index}`, role: "explorer", objective: "synthetic live", access: [{ permission: "read", scope: repo }] })) }, mounted.ctx);
 	assert.equal(created.status, "accepted");
 	await until(() => mounted.service.liveObserverTasks().length === 10);
 	await mounted.open();
