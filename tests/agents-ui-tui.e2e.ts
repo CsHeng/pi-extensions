@@ -17,6 +17,19 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 type Frame = { sequence: number; width: number; lines: string[] };
 
+function inspectionBounds(frame: Frame, title: string) {
+	const titleRow = frame.lines.findIndex(line => line.includes(title) && line.includes("×"));
+	assert.ok(titleRow > 0, `${title} has a framed title`);
+	const top = frame.lines[titleRow - 1]!;
+	const left = top.indexOf("╭"), right = top.indexOf("╮", left);
+	assert.ok(left >= 0 && right > left, `${title} has an intact top border`);
+	const width = visibleWidth(top.slice(left, right + 1));
+	const height = Math.min(Math.floor(frame.lines.length * 0.85), frame.lines.length - 2);
+	assert.equal(width, Math.min(Math.floor(frame.width * 0.9), frame.width - 2));
+	assert.ok(frame.lines[titleRow + height - 2]?.includes("╰" + "─".repeat(width - 2) + "╯"), `${title} keeps its complete bottom border at the fixed height`);
+	return { x: visibleWidth(top.slice(0, left)), y: titleRow - 1, width, height };
+}
+
 async function host(t: test.TestContext, history: boolean, panels = false, tuiMode: "regular" | "fullscreen" = "fullscreen") {
 	const installedDirs = (process.env.PATH ?? "").split(":").filter(entry => entry.length > 0 && !entry.includes("node_modules/.bin"));
 	if (!utilLinuxScriptAvailable({ PATH: installedDirs.join(":") })) { t.skip("requires util-linux script on child PATH; no installation performed"); return; }
@@ -157,6 +170,7 @@ test("installed Pi fullscreen: three bottom sections expand independently withou
 			const row = lines.findIndex(line => line.includes(title!) && /[×✕]/u.test(line));
 			return row > 0 && row < 24;
 		}, `${command} list did not open a central overlay with a close control`);
+		const bounds = inspectionBounds(await f.frame(), title!);
 		if (command === "jobs-ui") {
 			const clickInOverlay = async (find: (line: string) => boolean, target: string) => {
 				const { lines } = await f.frame();
@@ -169,8 +183,10 @@ test("installed Pi fullscreen: three bottom sections expand independently withou
 			await f.waitFor(async () => (await f.frame()).lines.some(line => line.includes("│") && /›.*wide-job/.test(line)), "central Job row click did not select that command");
 			f.child.stdin.write("\r");
 			await f.waitFor(async () => (await f.frame()).lines.some(line => line.includes("Status: exited · exit 7")), "central list opened another job");
+			assert.deepEqual(inspectionBounds(await f.frame(), "Job detail"), bounds);
 			f.child.stdin.write("\u001b");
 			await f.waitFor(async () => (await f.frame()).lines.some(line => line.includes("│") && /›.*wide-job/.test(line)), "Job detail did not restore its selected row");
+			assert.deepEqual(inspectionBounds(await f.frame(), "Jobs"), bounds);
 			await clickInOverlay(line => line.includes("Jobs") && line.includes("×"), "×");
 		} else f.child.stdin.write(command === "agents-ui" ? "\u001b\u0006" : "\u001b");
 		await f.waitFor(async () => !(await f.frame()).lines.some(line => line.includes(title!) && /[×✕]/u.test(line)), `${command} list did not close its central overlay`);
@@ -194,6 +210,9 @@ test("installed Pi: keyboard and pointer enter the right inline detail and retur
 	const waitText = (text: string) => f.waitFor(async () => (await screen()).includes(text), `missing ${text}`);
 	const waitSelected = (name: string) => f.waitFor(async () => (await f.frame()).lines.some(line => line.includes("›") && line.includes(name)), `no selection on ${name}`);
 	await f.resize(180, 36);
+	send("/tasks-ui expand\r"); await waitText("TASK-NOTE-END");
+	const wideTask = (await f.frame()).lines.find(line => line.includes("Task inline detail"))!;
+	assert.ok(visibleWidth(wideTask) > 120 && wideTask.includes("TASK-NOTE-END"), "Tasks uses spare cells for the note");
 	send("/agents-ui expand\r"); await waitText("Second fixture");
 	const agentLine = async () => (await f.frame()).lines.find(line => line.includes("Fix focus")) ?? "";
 	await f.waitFor(async () => (await agentLine()).includes("bash · bun test"), "wide agent row missing active action");
@@ -205,6 +224,7 @@ test("installed Pi: keyboard and pointer enter the right inline detail and retur
 	let jobLine = (await f.frame()).lines.find(line => line.includes("›") && line.includes("wide-job"))!;
 	assert.ok(visibleWidth(jobLine) > 120 && jobLine.includes("WIDE-END") && jobLine.includes("exit 7"), "wide pane exposes the long command and exit status");
 	await f.resize(48, 36);
+	assert.doesNotMatch((await f.frame()).lines.find(line => line.includes("Task inline detail")) ?? "", /TASK-NOTE-END/);
 	const narrowAgent = await agentLine();
 	assert.match(narrowAgent, /Fix focus.*1s/, `narrow agent row keeps its identity and duration; frame=${JSON.stringify(await f.frame())}`);
 	assert.ok(!narrowAgent.includes("AgentInline") && !narrowAgent.includes("call_wide"), "narrow row excludes internal IDs");
@@ -223,6 +243,7 @@ test("installed Pi: keyboard and pointer enter the right inline detail and retur
 	send(`\u001b[<0;${column};${row + 1}M`); await delay(60); send(`\u001b[<0;${column};${row + 1}m`);
 	await waitSelected("Second fixture"); send("\r"); await waitText("Esc back");
 	await waitText("Second fixture evidence");
+	inspectionBounds(await f.frame(), "Agent detail");
 	send("\u001b"); await waitSelected("Second fixture");
 	await f.waitFor(async () => !(await screen()).includes("Esc back"), "Agent detail did not close");
 	send("\u001b"); await delay(100); send(" intact"); await waitText("draft survives intact");

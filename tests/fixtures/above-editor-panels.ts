@@ -19,7 +19,7 @@ export default function panelsFixture(pi: ExtensionAPI): void {
 		pi.events.emit(TASKS_VIEW_EVENT, {
 			version: TASKS_VIEW_VERSION, requestId: (data as { requestId: string }).requestId, ...owner(), generation, availability: "ready",
 			state: { revision, title: "Panel interaction",
-				tasks: [{ id: "task", title: revision > 1 ? "Task inline updated" : "Task inline detail", status: "doing" }] },
+				tasks: [{ id: "task", title: revision > 1 ? "Task inline updated" : "Task inline detail", status: "doing", note: `task-note ${"detail-".repeat(17)}TASK-NOTE-END` }] },
 		} satisfies TasksViewReply);
 	});
 	pi.events.on(JOBS_VIEW_REQUEST_EVENT, (data: unknown) => {

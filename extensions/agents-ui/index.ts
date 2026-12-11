@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { mintProductId } from "../agents/identity.ts";
-import { Key, type OverlayOptions } from "@earendil-works/pi-tui";
+import { Key } from "@earendil-works/pi-tui";
+import { INSPECTION_OVERLAY_OPTIONS } from "../shared/inspection-layout.ts";
 import {
 	OBSERVER_EVENT,
 	OBSERVER_VERSION,
@@ -19,7 +20,6 @@ import { sharedAboveEditor, type AboveEditorComposer } from "../shared/above-edi
 import { AgentsOverlay, type OverlaySnapshot, type SessionViewState } from "./component.ts";
 import {
 	OBSERVER_STALE_MS,
-	OVERLAY_HORIZONTAL_MARGIN,
 	AGENTS_UI_COMMAND,
 	AGENTS_UI_PANEL_KEY,
 	AGENTS_UI_STATUS_KEY,
@@ -60,7 +60,6 @@ interface OwnerState {
 }
 
 const REPAINT_MS = 250;
-const FALLBACK_TERMINAL_COLUMNS = 80;
 export const CORE_VIEW_TIMEOUT_MS = 4_000;
 const CORE_VIEW_WATCH_MS = 250;
 
@@ -360,12 +359,6 @@ export function createAgentsUiExtension(
 			if (!tui() || !ctx || overlay) return;
 			revalidate();
 			const version = ++overlayVersion;
-			const layout: OverlayOptions = {
-				anchor: "center",
-				// Pi reads the options object's width on each layout, including idle resize and H disclosure.
-				get width() { return overlay?.desiredWidth() ?? FALLBACK_TERMINAL_COLUMNS; },
-				margin: { left: OVERLAY_HORIZONTAL_MARGIN, right: OVERLAY_HORIZONTAL_MARGIN },
-			};
 			await Promise.resolve(ctx.ui.custom<null>(
 				(tuiInstance, theme, _kb, done) => {
 					dismissOverlay = () => done(null);
@@ -378,7 +371,7 @@ export function createAgentsUiExtension(
 				},
 				{
 					overlay: true,
-					overlayOptions: layout,
+					overlayOptions: { ...INSPECTION_OVERLAY_OPTIONS },
 					onHandle: (handle) => { handle.focus(); },
 				},
 			)).finally(() => {

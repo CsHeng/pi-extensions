@@ -90,7 +90,7 @@ export function createTasksUi(options: TasksUiOptions = {}): (pi: ExtensionAPI) 
 			if (!visible || view.state === undefined) { composer.set("tasks", undefined); return; }
 			const ok = composer.set("tasks", {
 				render(width, terminalRows, theme) {
-					try { return taskRows(currentView(), Math.min(width, 120), folded ? 1 : tasksRenderBudget(terminalRows), themeOf(theme), { folded }); }
+					try { return taskRows(currentView(), width, folded ? 1 : tasksRenderBudget(terminalRows), themeOf(theme), { folded }); }
 					catch { failed = true; return []; }
 				},
 				activate() { folded = !folded; publish(); },

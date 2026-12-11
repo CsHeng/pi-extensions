@@ -610,9 +610,9 @@ test("short agent labels disambiguate collisions and history navigation reports 
 	assert.equal(labels.get(second), "11111111-2222".slice(0, 12));
 	assert.equal(shortLabel("session_abcdef01-0000-0000-0000-000000000000"), "abcdef01");
 	const history = { state: "ready" as const, pageSize: 20, page: 0, totalRows: 37, totalPages: 2, rows: [] };
-	assert.equal(formatHistoryNav(history).text, "history 1–20 of 37 · page 1/2 · pgup/pgdn");
-	assert.equal(formatHistoryNav({ ...history, page: 1 }).text, "history 21–37 of 37 · page 2/2 · pgup/pgdn");
-	assert.equal(formatHistoryNav({ ...history, totalRows: 0, totalPages: 0 }).text, "history 0–0 of 0 · page 1/1 · pgup/pgdn");
+	assert.equal(formatHistoryNav(history), "history 1–20 of 37 · page 1/2 · pgup/pgdn");
+	assert.equal(formatHistoryNav({ ...history, page: 1 }), "history 21–37 of 37 · page 2/2 · pgup/pgdn");
+	assert.equal(formatHistoryNav({ ...history, totalRows: 0, totalPages: 0 }), "history 0–0 of 0 · page 1/1 · pgup/pgdn");
 });
 
 test("component renders pinned live rows and a collapsed history row at 80x24 with ten active", () => {
@@ -1120,10 +1120,10 @@ test("narrow terminals wrap session rows and keep the close chip hit-testable", 
 	assert.match(text, /failed/);
 });
 
-test("a settled overlay refits on resize and on history disclosure without a new publication", async () => {
+test("an Agents overlay keeps screen-relative geometry across history, live updates and resize", async () => {
 	const pi = install();
 	const terminal = { columns: 40, rows: 24 };
-	let panel!: AgentsOverlay, layout!: { width?: number | string };
+	let panel!: AgentsOverlay, layout!: { width?: number | string; maxHeight?: number | string; margin?: unknown };
 	const ctx = context({ custom: (factory, options) => {
 		panel = factory({ terminal, requestRender() {} } as TUI, undefined, undefined, () => {}) as AgentsOverlay;
 		layout = options!.overlayOptions!;
@@ -1133,28 +1133,40 @@ test("a settled overlay refits on resize and on history disclosure without a new
 	await openWith(pi, ctx);
 	const row = historyRow({ label: "A long retained title ".repeat(4).trim() });
 	answer(pi, sessionReply({ requestId: lastRequest(pi).requestId, history: { state: "ready", pageSize: 20, page: 0, totalPages: 1, totalRows: 1, rows: [row] } }));
-	assert.equal(layout.width, 38);
+	assert.equal(layout.width, "90%"); assert.equal(layout.maxHeight, "85%"); assert.equal(layout.margin, 1);
+	const frame = () => panel.render(Math.floor(terminal.columns * 0.9));
+	assert.equal(frame().length, 20);
 	terminal.columns = 180;
-	assert.equal(layout.width, 80);
+	assert.ok(frame().every(line => visibleWidth(line) === 162));
 	panel.handleInput("h");
-	assert.ok(Number(layout.width) > 100 && Number(layout.width) < terminal.columns);
-	terminal.columns = 48;
-	assert.equal(layout.width, 46);
+	assert.equal(frame().length, 20); assert.ok(frame().every(line => visibleWidth(line) === 162));
+	pi.events.emit(OBSERVER_EVENT, snapshot({ tasks: [task({ label: "wider observation title ".repeat(4).trim() })] }));
+	assert.equal(frame().length, 20); assert.equal(layout.width, "90%");
+	terminal.columns = 48; terminal.rows = 40;
+	assert.equal(frame().length, 34); assert.ok(frame().every(line => visibleWidth(line) === 43));
 });
 
-test("live observations widen an open panel without filling the terminal", async () => {
-	const pi = install();
-	const held: { overlay?: AgentsOverlay } = {};
-	const ctx = captureCtx(held);
-	await pi.handlers.get("session_start")?.({}, ctx);
-	await openWith(pi, ctx);
-	const request = lastRequest(pi);
-	answer(pi, sessionReply({ requestId: request.requestId }));
-	assert.equal(held.overlay?.desiredWidth(200), 80);
-	pi.events.emit(OBSERVER_EVENT, snapshot({ tasks: [task({ label: "wider observation title ".repeat(4).trim() })] }));
-	const wide = held.overlay?.desiredWidth(200) ?? 0;
-	assert.ok(wide > 80, "content grows the panel");
-	assert.ok(wide <= 200);
+test("Agent detail wraps and scrolls inside the same fixed frame as the list", () => {
+	const terminal = { columns: 200, rows: 40 };
+	const model = overlayModel({ kind: "ready", reply: sessionReply() }, snapshot({ tasks: [task({ headline: "detail ".repeat(100) + "DETAIL-END" })] }));
+	const overlay = new AgentsOverlay(model, { terminal, requestRender() {} } as TUI, () => {}, { now: () => 0 });
+	const frame = () => overlay.render(180);
+	assert.equal(frame().length, 34);
+	overlay.handleInput("enter");
+	assert.equal(frame().length, 34); assert.ok(frame().every(line => visibleWidth(line) === 180));
+	assert.match(frame().join("\n"), /DETAIL-END/);
+	terminal.rows = 12;
+	assert.equal(frame().length, 10);
+	overlay.handleInput("\u001b[F");
+	assert.match(frame().join("\n"), /Esc back/);
+	overlay.handleInput("escape");
+	assert.equal(frame().length, 10);
+	for (const rows of [1, 2, 3, 6]) {
+		terminal.rows = rows;
+		const tiny = overlay.render(8);
+		assert.ok(tiny.length <= Math.max(1, rows - 2));
+		assert.ok(tiny.every(line => visibleWidth(line) <= 8));
+	}
 });
 
 test("themable rows keep hierarchy colors inside the shared transparent frame", () => {

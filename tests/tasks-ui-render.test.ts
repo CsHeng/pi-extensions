@@ -13,6 +13,22 @@ test("widget prioritizes unfinished tasks, clips safely and preserves task title
  assert.match(taskRows(store.view(), 80, 4).join("\n"), /Important task/);
  assert.match(taskRows(store.view(), 80, 4).at(-1)!, /more/);
 });
+test("task titles and notes share the actual row width without fixed note clipping", () => {
+ const store = createTasklistStore(() => {});
+ const title = "Task " + "t".repeat(100), note = "Note " + "n".repeat(100);
+ assert.equal(store.mutate({ operation: "set", title: "Wide tasks", tasks: [{ id: "wide", title, note }] }).ok, true);
+ const wide = taskRows(store.view(), 240)[1]!;
+ assert.ok(wide.includes(title)); assert.ok(wide.includes(note)); assert.doesNotMatch(wide, /…/);
+ for (const [title, note] of [["Short title", "备注".repeat(150)], ["Title ".repeat(60), "Short note"], ["Title ".repeat(60), "备注".repeat(150)]]) {
+  assert.equal(store.mutate({ operation: "set", title: "Resize", tasks: [{ id: "wide", title: title!, note: note! }] }).ok, true);
+  for (const width of [40, 80, 120, 160, 240]) {
+   const row = taskRows(store.view(), width)[1]!;
+   assert.ok(visibleWidth(row) <= width, `row exceeds ${width} cells`);
+   assert.ok(visibleWidth(row) >= width - 1, `clipped content leaves unused cells at ${width}: ${row}`);
+  }
+ }
+});
+
 test("unsupported history is visible and empty branches render no widget content", () => {
  assert.deepEqual(taskRows({}, 120), []);
  assert.match(taskRows({ unavailable: "Previous task list state is unsupported" }, 120)[0]!, /state unavailable/);

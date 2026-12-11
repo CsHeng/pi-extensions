@@ -140,6 +140,29 @@ test("Jobs inspection selects by identity and returns from detail", async () => 
 	assert.ok(jobFrame({ records }, 20, 4, 7000, theme).lines.every(line => visibleWidth(line) <= 20));
 });
 
+test("Jobs list and detail keep a fixed screen-relative frame while content wraps and scrolls", async () => {
+	const terminal = { rows: 40, columns: 200 };
+	let records = [record({ executionId: "fixed", status: "exited", output: { text: "wide output ".repeat(40) + "WRAP-END\n" + "line\n".repeat(60) + "TAIL-END", truncated: false } })];
+	let component: { render(width: number): string[]; handleInput(data: string): void } | undefined;
+	const ctx = { ui: { custom: async (factory: Function, options: { overlayOptions: { width: string; maxHeight: string } }) => {
+		assert.equal(options.overlayOptions.width, "90%"); assert.equal(options.overlayOptions.maxHeight, "85%");
+		component = factory({ terminal, requestRender() {} }, { fg: (_color: string, text: string) => text }, {}, () => {});
+	} } } as unknown as ExtensionContext;
+	await openJobsInspection(ctx, () => ({ items: jobItems({ records }, 7000) }));
+	const frame = (width = 180) => {
+		const rows = component!.render(width);
+		assert.equal(rows.length, Math.min(Math.floor(terminal.rows * 0.85), terminal.rows - 2));
+		assert.ok(rows.every(line => visibleWidth(line) === width));
+		return rows.join("\n");
+	};
+	frame(); component!.handleInput("\r");
+	assert.match(frame(), /WRAP-END/); assert.doesNotMatch(frame(), /TAIL-END/);
+	component!.handleInput("\u001b[F"); assert.match(frame(), /TAIL-END/);
+	terminal.rows = 20; frame(72);
+	component!.handleInput("\u001b"); frame(72);
+	records = []; assert.match(frame(72), /No jobs/);
+});
+
 test("central Jobs frame reports its actual window, supports pointer selection and distinguishes unavailable", async () => {
 	const records = Array.from({ length: 35 }, (_, i) => record({ executionId: `key-${i}`, status: "running", commandPreview: `command-${i}` }));
 	let view: { render(width: number): string[]; handleInput(data: string): void; handleMouse(event: unknown): unknown } | undefined;
@@ -357,6 +380,16 @@ test("Bash jobs excludes foreground completions and keeps background work while 
 	assert.match(rendered, /✓ mise exec/);
 	assert.match(rendered.replace(/\u001b\[[0-9;]*m/g, ""), /… +\d+s$/);
 	assert.doesNotMatch(rendered, /hidden-id/);
+});
+
+test("Jobs rows spend the available width on commands while preserving the outcome and elapsed tail", () => {
+	const command = "command " + "x".repeat(400);
+	const records = [record({ executionId: "wide-job", commandPreview: command, status: "exited", exitCode: 7 })];
+	for (const width of [40, 80, 120, 160, 240, 320]) {
+		const row = jobFrame({ records }, width, 4, 6000, undefined).lines[1]!;
+		assert.equal(visibleWidth(row), width);
+		assert.match(row, /exit 7 · 5s$/);
+	}
 });
 
 test("Jobs inline and central lists show the beginning of a multiline command on one row", async () => {

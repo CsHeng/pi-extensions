@@ -73,7 +73,7 @@ export function taskRows(view: TasklistView, width: number, maxRows = 12, theme:
 		// Titles are the primary content; long keys and diagnostic hints must not crowd them out.
 		const titleText = clean(task.title);
 		const reserved = Math.min(visibleWidth(titleText), Math.max(12, Math.ceil(remaining * 0.6)));
-		const suffixWidth = Math.min(48, remaining - reserved - 3);
+		const suffixWidth = remaining - reserved - 3;
 		const label = suffix && suffixWidth >= 8 ? ` · ${truncateToWidth(suffix, suffixWidth, "…")}` : "";
 		const titleWidth = remaining - visibleWidth(label);
 		const title = titleWidth > 0 ? truncateToWidth(titleText, titleWidth, "…") : "";

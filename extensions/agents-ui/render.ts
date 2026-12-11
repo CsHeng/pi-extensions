@@ -13,16 +13,9 @@ export const AGENTS_UI_PANEL_KEY = "agents.panel";
 export const AGENTS_UI_COMMAND = "agents-ui";
 export const OBSERVER_STALE_MS = 3 * 5_000;
 export const EMPTY_OBSERVER_MESSAGE = "No observed Agent work.";
-export const OVERLAY_HORIZONTAL_MARGIN = 1;
 export const PANEL_FRAME = 1;
 const PANEL_PADDING_X = 1;
 const OVERLAY_CLOSE_CHIP = "×";
-
-export interface OverlayRow {
-	kind: "title" | "rule" | "counts" | "liveHeader" | "live" | "group" | "settled" | "summary" | "more" | "help";
-	text: string;
-	item?: InspectionItem;
-}
 
 export function panelTextWidth(width: number): number { return Math.max(1, width - PANEL_PADDING_X * 2); }
 
@@ -30,12 +23,6 @@ export function closeMarkerColumns(width: number): { start: number; end: number 
 	if (width <= 1) return { start: 0, end: Math.max(0, width) };
 	const start = Math.max(PANEL_PADDING_X, width - 2);
 	return { start, end: Math.min(width, start + 1) };
-}
-
-export function overlayPanelWidth(rows: readonly OverlayRow[], terminalColumns: number): number {
-	const available = Math.max(1, terminalColumns - OVERLAY_HORIZONTAL_MARGIN * 2);
-	const content = rows.reduce((max, row) => Math.max(max, visibleWidth(row.text) + (row.kind === "title" || row.item ? 2 : 0)), 0);
-	return Math.min(available, Math.max(80, content + 2 * (PANEL_PADDING_X + PANEL_FRAME)));
 }
 
 export function fillPanelRow(line: string, width: number): string {
@@ -271,10 +258,10 @@ export function formatSessionTitle(sessionId: string | undefined): string {
 	return sessionId ? `Agents · session ${sessionId.slice(0, 6)}${sessionId.length > 6 ? "…" : ""}` : "Agents · session";
 }
 
-export function formatHistoryNav(history: SessionViewReply["history"]): OverlayRow {
+export function formatHistoryNav(history: SessionViewReply["history"]): string {
 	const from = history.totalRows === 0 ? 0 : history.page * history.pageSize + 1;
 	const to = Math.min(history.totalRows, (history.page + 1) * history.pageSize);
-	return { kind: "group", text: `history ${from}–${to} of ${history.totalRows} · page ${history.page + 1}/${Math.max(1, history.totalPages)} · pgup/pgdn` };
+	return `history ${from}–${to} of ${history.totalRows} · page ${history.page + 1}/${Math.max(1, history.totalPages)} · pgup/pgdn`;
 }
 
 export function formatHistoryCollapsed(session: { kind: string; reply?: SessionViewReply; reason?: string }): string {

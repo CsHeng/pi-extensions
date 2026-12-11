@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { captureListOverlay } from "./helpers/list-overlay.ts";
 import test from "node:test";
+import { stripTerminalSequences, visibleWidth, type TUI, type Component } from "@earendil-works/pi-tui";
+import type { Theme, KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { openListOverlay } from "../extensions/shared/list-overlay.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ABOVE_EDITOR_WIDGET_KEY, createAboveEditor, sharedAboveEditor } from "../extensions/shared/above-editor.ts";
 import { createTasksUi } from "../extensions/tasks-ui/index.ts";
@@ -29,6 +32,52 @@ function harness(mode = "tui") {
 function lines(widget: unknown, rows = 24, width = 80): string[] {
  return (widget as (tui: unknown) => { render(width: number): string[] })({ terminal: { rows } }).render(width);
 }
+
+test("Tasks list keeps screen-relative geometry across content changes and terminal resize", async () => {
+ const terminal = { rows: 24, columns: 100 };
+ let component!: Component;
+ let content: string[] = [];
+ let suppliedWidth = 0;
+ let closed = 0;
+ const theme = { fg: (_color: string, text: string) => text } as Theme;
+ const ctx = { ui: { custom: async (factory: Parameters<ExtensionContext["ui"]["custom"]>[0], options: { overlayOptions: unknown }) => {
+  assert.deepEqual(options.overlayOptions, { anchor: "center", width: "90%", maxHeight: "85%", margin: 1 });
+  component = await factory({ mode: "fullscreen", terminal, requestRender() {} } as TUI, theme, {} as KeybindingsManager, () => { closed++; });
+ } } } as unknown as ExtensionContext;
+ await openListOverlay(ctx, "Tasks", width => { suppliedWidth = width; return content; });
+ const render = (width = 90) => {
+  const lines = component.render(width);
+  assert.equal(lines.length, Math.min(Math.floor(terminal.rows * 0.85), terminal.rows - 2));
+  assert.ok(lines.every(line => visibleWidth(line) <= width));
+  if (lines.length >= 2) { assert.match(lines[0]!, /^╭/); assert.match(lines.at(-1)!, /^╰/); }
+  if (lines.length >= 3 && width >= 8) assert.match(lines.at(-2)!, /↑↓/);
+  return lines;
+ };
+ const empty = render();
+ content = ["Short list"];
+ assert.equal(render().length, empty.length);
+ assert.match(render().join("\n"), /Short list/);
+ content = ["x".repeat(84)];
+ assert.equal(suppliedWidth, 84);
+ assert.ok(render()[2]!.includes(content[0]!));
+ content = Array.from({ length: 100 }, (_, index) => `Task ${index}`);
+ const long = render();
+ assert.equal(long.length, empty.length);
+ for (let i = 0; i < 45; i++) component.handleInput?.("\x1b[B");
+ assert.match(render().join("\n"), /→ Task 45/);
+ content = ["\x1b[9mCompleted task\x1b[29m"];
+ assert.ok(render().join("\n").includes("\x1b[9mCompleted task\x1b[29m"));
+ assert.match(stripTerminalSequences(render().join("\n")), /→ Completed task/);
+ terminal.rows = 40;
+ assert.equal(render(140).length, 34);
+ assert.equal(suppliedWidth, 134);
+ for (const rows of [10, 8, 7, 6, 5, 4, 3]) {
+  terminal.rows = rows;
+  for (const width of [1, 2, 3, 4, 20, 80]) render(width);
+ }
+ component.handleInput?.("\x1b");
+ assert.equal(closed, 1);
+});
 
 test("fold summary distinguishes done from cancelled and reports blocked items without runtime-control state", async () => {
  const h = harness();
@@ -69,6 +118,22 @@ test("fold summary distinguishes done from cancelled and reports blocked items w
  assert.doesNotMatch(lines(h.widget).join("\n"), /Updated task/);
  view.unbind();
 });
+test("inline Tasks uses the full terminal width and reflows after resize", async () => {
+ const h = harness();
+ const store = createTasklistStore(() => {});
+ const view = registerTasksView(h.pi, store);
+ createTasksUi({ composer: createAboveEditor() })(h.pi);
+ view.bind(h.ctx); h.fire("session_start");
+ const title = "Task " + "t".repeat(100), note = "Note " + "n".repeat(100);
+ assert.equal(store.mutate({ operation: "set", title: "Wide tasks", tasks: [{ id: "wide", title, note }] }).ok, true);
+ await h.commands.get("tasks-ui")!("expand", h.ctx);
+ const wide = () => lines(h.widget, 36, 240).join("\n");
+ assert.ok(wide().includes(title)); assert.ok(wide().includes(note)); assert.doesNotMatch(wide(), /…/);
+ assert.match(lines(h.widget, 36, 80).join("\n"), /…/);
+ assert.ok(wide().includes(title)); assert.ok(wide().includes(note));
+ view.unbind(); h.fire("session_shutdown");
+});
+
 test("unavailable, foreign, and stale replies are not a successful empty list", async () => {
  const h = harness();
  const composer = createAboveEditor();

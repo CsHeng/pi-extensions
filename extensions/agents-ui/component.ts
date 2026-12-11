@@ -1,11 +1,12 @@
 import { Key, matchesKey, type KeyId, type TUI } from "@earendil-works/pi-tui";
 import type { ObserverSnapshot } from "../agents/observer-events.ts";
 import type { SessionViewReply } from "../agents/session-view.ts";
+import { inspectionOverlayHeight } from "../shared/inspection-layout.ts";
 import { inspectionRow, ItemDetailPage, type InspectionItem } from "../shared/inspection-rows.ts";
 import type { PanelTone } from "../shared/panel-heading.ts";
 import {
 	agentItemKey, agentListSections, closeMarkerColumns, EMPTY_OBSERVER_MESSAGE, fillPanelRow, formatAgentUsage, formatHistoryCollapsed,
-	formatHistoryNav, formatSessionTitle, projectAgentsView, OBSERVER_STALE_MS, overlayPanelWidth,
+	formatHistoryNav, formatSessionTitle, projectAgentsView, OBSERVER_STALE_MS,
 	panelTextWidth, panelTitleRow, PANEL_FRAME, sessionHelpText,
 } from "./render.ts";
 
@@ -119,25 +120,21 @@ export class AgentsOverlay {
 		const session = this.model.session;
 		if (!this.historyOpen) return formatHistoryCollapsed(session);
 		const history = session.reply?.history;
-		if (history?.state === "ready") return formatHistoryNav(history).text;
+		if (history?.state === "ready") return formatHistoryNav(history);
 		if (session.kind === "loading") return session.refreshing ? "history refreshing…" : "history loading…";
 		return session.kind === "unavailable" ? `⚠ history unavailable${session.reason ? ` (${session.reason})` : ""}` : "history not loaded";
-	}
-
-	desiredWidth(terminalColumns = this.tui.terminal?.columns ?? 80): number {
-		const { observed, retained } = this.sections();
-		return overlayPanelWidth([{ kind: "title", text: formatSessionTitle(this.model.session.reply?.ownerSessionId) }, { kind: "group", text: this.historyHeading() },
-			...[...observed, ...(this.historyOpen ? retained : [])].map(item => ({ kind: "live" as const, item, text: inspectionRow(item, terminalColumns) }))], terminalColumns);
 	}
 
 	render(width: number, height?: number): string[] {
 		if (width <= 0) return [];
 		// An idle repaint still checks the current owner's trust before displaying detail.
 		if (this.readModel) this.model = this.readModel();
-		const rows = Math.max(1, height ?? this.tui.terminal?.rows ?? 30);
+		const rows = Math.max(1, height ?? inspectionOverlayHeight(this.tui.terminal?.rows ?? 30));
 		if (width <= PANEL_FRAME * 2 || rows <= PANEL_FRAME * 2) return this.renderBody(width, rows);
 		const inner = width - PANEL_FRAME * 2;
-		const body = this.renderBody(inner, rows - PANEL_FRAME * 2);
+		const bodyHeight = rows - PANEL_FRAME * 2;
+		const body = this.renderBody(inner, bodyHeight);
+		body.splice(Math.max(0, body.length - 1), 0, ...Array(Math.max(0, bodyHeight - body.length)).fill(fillPanelRow("", inner)));
 		if (this.closeRange) this.closeRange = { start: Math.max(0, width - 4), end: width };
 		const border = (s: string) => this.theme?.fg("border", s) ?? s;
 		const rule = "─".repeat(inner);

@@ -69,7 +69,7 @@ test("view failure cannot roll back recorded tasks", () => {
  assert.equal(store.current()!.tasks.length, 1);
  view.unbind();
 });
-test("widget caps expanded rows at 120 columns and the terminal row allowance", async () => {
+test("widget uses terminal width and caps expanded rows at the terminal row allowance", async () => {
  const h = harness();
  const store = createTasklistStore(() => {});
  const view = registerTasksView(h.pi, store);
@@ -79,7 +79,8 @@ test("widget caps expanded rows at 120 columns and the terminal row allowance", 
  await h.commands.get("tasks-ui")!("expand", h.ctx);
  assert.deepEqual(h.listed, []);
  const wide = render(h.widget, 36, 200);
- assert.ok(wide.every(line => visibleWidth(line) <= 120));
+ assert.ok(wide.every(line => visibleWidth(line) <= 200));
+ assert.ok(wide.some(line => visibleWidth(line) > 120));
  assert.match(wide.join("\n"), /Important task/);
  const tight = render(h.widget, 3, 80);
  assert.equal(tight.length, 2);
