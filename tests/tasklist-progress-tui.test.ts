@@ -18,7 +18,7 @@ for (const theme of ["dark", "light"]) test(`installed Pi ${theme}: real tasklis
  const base = await mkdtemp(join(tmpdir(), "tasklist-progress-tui-"));
  const agent = join(base, "agent"); await mkdir(agent);
  await writeFile(join(base, "a"), "fixture a"); await writeFile(join(base, "b"), "fixture b");
- await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], theme, compaction: { enabled: false } }));
+ await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], theme, radiusIntroShown: true, compaction: { enabled: false } }));
  const implementation = process.env.PI_EXTENSIONS_TASKLIST_PROBE_ROOT ?? root;
  // Tasks observation refuses an untrusted project. --approve trusts this disposable fixture so the renderer oracle still runs.
  const args = ["pi", "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-session", "--approve",

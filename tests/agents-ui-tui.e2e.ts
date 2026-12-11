@@ -26,7 +26,8 @@ async function host(t: test.TestContext, history: boolean, panels = false, tuiMo
 	const base = await mkdtemp(join(tmpdir(), "observer-host-"));
 	const agent = join(base, "agent");
 	await mkdir(agent);
-	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], tuiMode }));
+	// Keep the disposable host on the screen under test, not its first-run Radius intro.
+	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], tuiMode, radiusIntroShown: true }));
 	const columns = history ? 80 : 120;
 	const rows = panels ? 36 : 24;
 	const args = ["pi", "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-session", "--approve",

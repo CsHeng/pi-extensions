@@ -21,7 +21,7 @@ test("installed Pi and CC: one working writer publishes complete one-second samp
 	}
 	const base = await mkdtemp(join(tmpdir(), "work-timing-tui-"));
 	const agent = join(base, "agent"); await mkdir(agent);
-	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], compaction: { enabled: false } }));
+	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], radiusIntroShown: true, compaction: { enabled: false } }));
 	// CC's optional working-message writer must not co-own this row.
 	await writeFile(join(agent, "pi-cc-extensions.json"), JSON.stringify({ enableWorkingMessage: false, showStartupHeader: false,
 		enableSessionReference: false, enableAgentAutocomplete: false, enableAgentSummary: false }));

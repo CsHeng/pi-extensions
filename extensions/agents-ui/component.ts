@@ -5,7 +5,7 @@ import { inspectionRow, ItemDetailPage, type InspectionItem } from "../shared/in
 import type { PanelTone } from "../shared/panel-heading.ts";
 import {
 	agentItemKey, agentListSections, closeMarkerColumns, EMPTY_OBSERVER_MESSAGE, fillPanelRow, formatAgentUsage, formatHistoryCollapsed,
-	formatHistoryNav, formatSessionTitle, observationAt, OBSERVER_STALE_MS, overlayPanelWidth,
+	formatHistoryNav, formatSessionTitle, projectAgentsView, OBSERVER_STALE_MS, overlayPanelWidth,
 	panelTextWidth, panelTitleRow, PANEL_FRAME, sessionHelpText,
 } from "./render.ts";
 
@@ -65,16 +65,13 @@ export class AgentsOverlay {
 	}
 
 	private sections() {
-		const { snapshot, receivedAt, session } = this.model;
-		const { tasks, stale } = observationAt(snapshot, receivedAt, this.now(), this.staleMs);
-		const reply = session.reply;
-		const allowHistory = !this.inlineOrigin || (session.kind !== "unavailable" && session.kind !== "idle" && reply?.inventory.state === "ready" && reply.summary != null);
-		const page = allowHistory && reply?.history.state === "ready" ? reply.history : undefined;
-		const { live, finished, retained } = agentListSections(tasks, page?.rows ?? [], stale);
+		const projection = projectAgentsView(this.model, this.now(), this.staleMs);
+		const { tasks = [], history = [], stale, counts, historyUnavailable } = projection;
+		const page = this.model.session.reply?.history;
+		const { live, finished, retained } = agentListSections(tasks, history, stale, historyUnavailable);
 		// The core owns page membership. Keep a selected, just-finished episode reachable while its retained row catches up.
 		const recent = finished.filter(item => !page || page.totalPages <= 1 || item.key === this.selectedKey || page.rows.some(row => item.key === agentItemKey(row.handle, row.episode)));
-		return { stale, observed: live, retained: [...recent, ...retained.map(item => session.kind === "unavailable"
-			? { ...item, detail: () => [`Cached history · unavailable (${session.reason ?? "unknown"})`, ...item.detail()] } : item)] };
+		return { stale, counts, observed: live, retained: [...recent, ...retained] };
 	}
 
 	private detailItem(key: string): InspectionItem | undefined {
@@ -166,7 +163,7 @@ export class AgentsOverlay {
 			return this.detailPage.render("Agent detail", detail, textWidth, viewport, theme).map((line, i) => i === 0 ? panelTitleRow(line, width) : fillPanelRow(line, width));
 		}
 		const sections = this.sections();
-		const { observed, stale } = sections;
+		const { observed, stale, counts } = sections;
 		// Follow a person-selected episode into history, not the default cursor on an untouched list.
 		if (this.followSelection && sections.retained.some(item => item.key === this.selectedKey)) this.historyOpen = true;
 		const retained = this.historyOpen ? sections.retained : [];
@@ -180,8 +177,8 @@ export class AgentsOverlay {
 		if (viewport < 6) { const selected = all.find(item => item.key === this.selectedKey); if (selected) draw(selected); return lines; }
 		if (viewport >= 10) rule();
 		const sessionUsage = reply?.usage && reply.usage.status !== "unavailable" ? formatAgentUsage(reply.usage) : undefined;
-		add(fg("accent", `${stale ? "?" : this.model.snapshot ? observed.length : reply?.summary?.liveAgents ?? "?"} live`)
-			+ fg("dim", ` · ${reply?.summary?.agents ?? "?"} agent${reply?.summary?.agents === 1 ? "" : "s"}${sessionUsage && sessionUsage !== "no usage" ? ` · ${sessionUsage}` : ""}`));
+		add(fg(counts.running === "unknown" ? "warning" : "accent", `${counts.running === "unknown" ? "?" : counts.running + counts.queued} live`)
+			+ fg("dim", ` · ${counts.agents === "unknown" ? "?" : counts.agents} agent${counts.agents === 1 ? "" : "s"}${sessionUsage && sessionUsage !== "no usage" ? ` · ${sessionUsage}` : ""}`));
 		if (session.kind === "unavailable" && reply?.history.state === "ready") add(fg("warning", `⚠ history unavailable (${session.reason ?? "unknown"}) · cached`));
 		else if (reply?.inventory.state === "ready" && !reply.inventory.complete) add(fg("warning", "⚠ history partial"));
 		else if (!reply && this.model.snapshot) add(fg("dim", "limited live observation"));
@@ -196,7 +193,7 @@ export class AgentsOverlay {
 			this.liveOffset = windowStart(this.liveOffset, observed, count, this.selectedKey);
 			observed.slice(this.liveOffset, this.liveOffset + count).forEach(draw);
 			if (this.liveOverflow && room > 1) add(fg("dim", `live ${this.liveOffset + 1}–${this.liveOffset + count}/${observed.length} · ↑↓ live`));
-		} else if (viewport >= 9) add(fg("dim", reply ? "No live agents; retained work is in history." : EMPTY_OBSERVER_MESSAGE));
+		} else if (viewport >= 9) add(fg("dim", counts.running === "unknown" && reply ? "Live activity unconfirmed; inspect retained history." : reply ? "No live agents; retained work is in history." : EMPTY_OBSERVER_MESSAGE));
 		if (observed.length && viewport - lines.length >= 4 + Number(retained.length > 0)) rule();
 		add(fg(session.kind === "unavailable" ? "warning" : "accent", this.historyHeading()));
 		const room = Math.max(0, viewport - lines.length - 1);

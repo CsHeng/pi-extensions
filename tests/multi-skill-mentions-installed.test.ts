@@ -157,7 +157,7 @@ test("installed Pi TUI: grouped selection renders every selected name and a clea
 	const base = await mkdtemp(join(tmpdir(), "multi-skill-tui-"));
 	const agent = join(base, "agent");
 	await mkdir(agent);
-	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], tuiMode: "fullscreen" }));
+	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], tuiMode: "fullscreen", radiusIntroShown: true }));
 	const fixture = await skills(base);
 	const columns = 120;
 	const rows = 30;

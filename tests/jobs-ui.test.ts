@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { captureListOverlay } from "./helpers/list-overlay.ts";
 import { fakeBashOperations } from "./helpers/fake-bash-operations.ts";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { createAboveEditor, type AboveEditorComposer, type AboveEditorContribution } from "../extensions/shared/above-editor.ts";
 import { createJobsUi, JOBS_LIST_PAGE_SIZE } from "../extensions/jobs-ui/index.ts";
@@ -19,6 +19,7 @@ import {
 	JOBS_VIEW_REQUEST_EVENT,
 	JOBS_VIEW_RESET_EVENT,
 	JOBS_VIEW_VERSION,
+	JOBS_HISTORY_ENTRY,
 	parseJobsViewReply,
 	JOBS_MIN_VISIBLE_SUCCESS_MS,
 	isVisibleBackgroundJob,
@@ -41,6 +42,7 @@ function harness(mode = "tui", trusted = true) {
 	const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 	const tools: string[] = ["bash"];
 	const wakes: string[] = [];
+	const entries: Array<{ type: "custom"; customType: string; data: unknown }> = [];
 	const timers: Array<{ ms: number; cb: () => void }> = [];
 	let widget: unknown;
 	let selects: string[][] = [];
@@ -57,7 +59,7 @@ function harness(mode = "tui", trusted = true) {
 		getActiveTools: () => tools,
 		getAllTools: () => [{ name: "bash", sourceInfo: { source: "builtin" } }],
 		getSettings: () => ({}),
-		appendEntry() { throw new Error("model context"); },
+		appendEntry(customType: string, data: unknown) { entries.push({ type: "custom", customType, data }); },
 		sendUserMessage() { wakes.push("user"); throw new Error("wake"); },
 		sendMessage() { wakes.push("message"); throw new Error("wake"); },
 		on(name: string, fn: (event: unknown, ctx: ExtensionContext) => void) { handlers.set(name, [...(handlers.get(name) ?? []), fn]); },
@@ -76,6 +78,7 @@ function harness(mode = "tui", trusted = true) {
 			getLeafId: () => "leaf-a",
 			getBranch: () => [{ id: "leaf-a" }],
 			getSessionFile: () => undefined,
+			getEntries: () => entries,
 		},
 		ui: {
 			setWidget(_key: string, value: unknown) { widget = value; },
@@ -85,7 +88,7 @@ function harness(mode = "tui", trusted = true) {
 		},
 	} as unknown as ExtensionContext;
 	return {
-		pi, ctx, commands, tools, events, wakes, timers, get widget() { return widget; }, get selects() { return selects; },
+		pi, ctx, commands, tools, events, wakes, timers, entries, get widget() { return widget; }, get selects() { return selects; },
 		setTimer(cb: () => void, ms: number) { const handle = { ms, cb }; timers.push(handle); return handle; },
 		clearTimer(handle: unknown) { const index = timers.indexOf(handle as { ms: number; cb: () => void }); if (index >= 0) timers.splice(index, 1); },
 		fireTick() { const index = timers.findIndex(timer => timer.ms === 1000); assert.notEqual(index, -1); timers.splice(index, 1)[0]!.cb(); },
@@ -484,10 +487,187 @@ test("Job detail reads only the selected job's live output and retains the final
 	assert.deepEqual(h.wakes, []);
 });
 
+test("background history survives a fresh owner and native session reload without replay or mutation", async t => {
+	const dir = await scratch();
+	const session = SessionManager.create(dir, join(dir, "sessions"));
+	session.appendMessage({ role: "assistant", content: [{ type: "text", text: "fixture" }], api: "openai-completions", provider: "fixture", model: "fixture", stopReason: "stop", timestamp: 1,
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+	const h = harness();
+	const ctx = { ...h.ctx, sessionManager: session };
+	h.pi.appendEntry = (type, data) => { session.appendCustomEntry(type, data); };
+	let clock = 1000;
+	const fake = fakeBashOperations({ onAbort: execution => execution.close(null) });
+	const owner = createBashExecutionOwner({ operations: fake.operations, now: () => clock });
+	const jobs = registerJobsView(h.pi, owner, () => "ready"); jobs.bind(ctx);
+	t.after(async () => { jobs.dispose(); await owner.shutdown(); await rm(dir, { recursive: true, force: true }); });
+	const anchor = session.getLeafId();
+	const modelContext = session.buildSessionContext();
+	const job = await owner.start({ command: "TOKEN=secret sleep 30", cwd: dir, env: {}, sessionId: session.getSessionId(), branchAnchor: anchor, toolCallId: "fixture", deadlineMs: 60000, foregroundWindowMs: 0 });
+	const entries = () => session.getEntries().filter(entry => entry.type === "custom" && entry.customType === JOBS_HISTORY_ENTRY);
+	assert.equal(entries().length, 1);
+	clock = 2000; fake.executions.get("TOKEN=secret sleep 30")!.emit("\u001b[31mline one\u001b[0m\nline two\n");
+	assert.equal(entries().length, 1, "output chunks do not append history or model context");
+	const runningFile = await readFile(session.getSessionFile()!, "utf8");
+	assert.doesNotMatch(runningFile, /TOKEN=secret/);
+	clock = 5000; fake.executions.get("TOKEN=secret sleep 30")!.close(7); await Promise.resolve();
+	assert.equal(entries().length, 2);
+	assert.deepEqual(session.buildSessionContext(), modelContext, "job history preserves the complete native model context");
+	jobs.dispose();
+	const file = session.getSessionFile()!, before = await readFile(file, "utf8");
+	const reopened = SessionManager.open(file);
+	const fresh = harness(); const freshCtx = { ...fresh.ctx, sessionManager: reopened };
+	const emptyOwner = createBashExecutionOwner({ operations: { exec() { throw new Error("history launched a process"); } } });
+	const restored = registerJobsView(fresh.pi, emptyOwner, () => "ready"); restored.bind(freshCtx);
+	t.after(() => restored.dispose());
+	let reply: JobsViewReply | undefined;
+	fresh.events.on(JOBS_VIEW_EVENT, data => { reply = data as JobsViewReply; });
+	const query = (detail = false) => {
+		fresh.events.emit(JOBS_VIEW_REQUEST_EVENT, { version: 1, requestId: "restored", ...(detail ? { detailExecutionId: job.executionId } : {}) });
+		return reply!;
+	};
+	assert.equal(query().records?.[0]?.output, undefined);
+	const record = query(true).records![0]!;
+	assert.equal(record.status, "exited"); assert.equal(record.exitCode, 7);
+	assert.equal(record.startedAt, 1000); assert.equal(record.terminalAt, 5000); assert.equal(record.lastOutputAt, 2000);
+	assert.equal(record.output?.text, "line one\nline two\n");
+	assert.match(jobRows({ records: [record] }, 120).join("\n"), /Jobs \(1\/1 done\)/);
+	assert.match(jobItems({ records: [record] })[0]!.detail().join("\n"), /exit 7[\s\S]*Elapsed: 4s[\s\S]*line two/);
+	reopened.resetLeaf(); restored.bind(freshCtx); assert.deepEqual(query().records, [], "root excludes later branch jobs");
+	reopened.branch(anchor!); restored.bind(freshCtx); assert.equal(query(true).records?.[0]?.exitCode, 7);
+	assert.equal(emptyOwner.startCount, 0); assert.deepEqual(fresh.wakes, []);
+	assert.equal(await readFile(file, "utf8"), before, "viewing and branch navigation do not append job history");
+	assert.equal(fresh.entries.length, 0);
+});
+
+test("retained history distinguishes empty, foreign, invalid and unreadable state without writes", () => {
+	const h = harness();
+	const source = { list: () => [], subscribeDisplay: () => () => {} };
+	const jobs = registerJobsView(h.pi, source, () => "ready");
+	let reply: JobsViewReply | undefined;
+	h.events.on(JOBS_VIEW_EVENT, raw => { reply = raw as JobsViewReply; });
+	const query = () => {
+		jobs.bind(h.ctx);
+		h.events.emit(JOBS_VIEW_REQUEST_EVENT, { version: 1, requestId: "history" });
+		return reply!;
+	};
+	assert.deepEqual(query().records, [], "older sessions have no recoverable job entries");
+	h.entries.push({ type: "custom", customType: JOBS_HISTORY_ENTRY, data: { version: 999, sessionId: "foreign-session" } });
+	assert.deepEqual(query().records, [], "foreign-session entries are not adopted");
+	h.entries.push({ type: "custom", customType: JOBS_HISTORY_ENTRY, data: { version: 999, sessionId: "session-a" } });
+	assert.equal(query().reason, "history-unavailable");
+	Object.assign(h.ctx.sessionManager, { getEntries() { throw new Error("unreadable history"); } });
+	assert.equal(query().reason, "history-unavailable");
+	assert.equal(h.entries.length, 2); assert.deepEqual(h.wakes, []);
+	jobs.dispose();
+});
+
+test("old-branch closure never appends its output to the destination branch", async t => {
+	const h = harness(); const session = SessionManager.inMemory();
+	const root = session.appendCustomEntry("fixture.root", {});
+	const origin = session.appendCustomEntry("fixture.branch", { name: "origin" });
+	const ctx = { ...h.ctx, sessionManager: session };
+	h.pi.appendEntry = (type, data) => { session.appendCustomEntry(type, data); };
+	const fake = fakeBashOperations({ onAbort: child => child.close(null) });
+	const owner = createBashExecutionOwner({ operations: fake.operations });
+	const jobs = registerJobsView(h.pi, owner, () => "ready"); jobs.bind(ctx);
+	t.after(async () => { jobs.dispose(); await owner.shutdown(); });
+	const job = await owner.start({ command: "origin-command", cwd: ctx.cwd, env: {}, sessionId: session.getSessionId(), branchAnchor: origin, toolCallId: null, deadlineMs: 60000, foregroundWindowMs: 0 });
+	fake.executions.get("origin-command")!.emit("origin-only output");
+	session.branch(root); const destination = session.appendCustomEntry("fixture.branch", { name: "destination" });
+	jobs.bind(ctx);
+	await owner.interruptOthers({ sessionId: session.getSessionId(), branchAnchor: destination, branchIds: [root, destination] });
+	assert.equal(session.getEntries().filter(entry => entry.type === "custom" && entry.customType === JOBS_HISTORY_ENTRY).length, 1, "off-branch terminal does not append");
+	assert.ok(session.getBranch().every(entry => entry.type !== "custom" || entry.customType !== JOBS_HISTORY_ENTRY));
+	assert.doesNotMatch(JSON.stringify(session.getBranch()), /origin-command|origin-only output/);
+	assert.equal(owner.inspect(job.executionId, { sessionId: session.getSessionId(), branchAnchor: origin })?.status, "interrupted", "native closure remains known to the live owner");
+});
+
+test("history writes require trust at both admission and native closure", async t => {
+	const h = harness(); let trusted = true;
+	Object.assign(h.ctx, { isProjectTrusted: () => trusted });
+	const fake = fakeBashOperations({ onAbort: child => child.close(null) });
+	const owner = createBashExecutionOwner({ operations: fake.operations });
+	const jobs = registerJobsView(h.pi, owner, () => "ready"); jobs.bind(h.ctx);
+	t.after(async () => { jobs.dispose(); await owner.shutdown(); });
+	const start = (command: string) => owner.start({ command, cwd: h.ctx.cwd, env: {}, ...scope, toolCallId: null, deadlineMs: 60000, foregroundWindowMs: 0 });
+	const job = await start("trusted-start");
+	assert.equal(h.entries.length, 1);
+	trusted = false;
+	fake.executions.get("trusted-start")!.emit("private terminal output");
+	fake.executions.get("trusted-start")!.close(0); await Promise.resolve();
+	await start("untrusted-start");
+	assert.equal(h.entries.length, 1);
+	assert.doesNotMatch(JSON.stringify(h.entries), /private terminal output|untrusted-start/);
+	assert.equal(owner.inspect(job.executionId, scope)?.status, "exited", "trust does not invent a process result");
+});
+
+test("malformed history is branch scoped and preserves known live rows with an incomplete warning", async t => {
+	const h = harness();
+	const fake = fakeBashOperations({ onAbort: child => child.close(null) });
+	const owner = createBashExecutionOwner({ operations: fake.operations });
+	const jobs = registerJobsView(h.pi, owner, () => "ready"); jobs.bind(h.ctx);
+	t.after(async () => { h.fire("session_shutdown"); jobs.dispose(); await owner.shutdown(); });
+	const job = await owner.start({ command: "healthy-live-job", cwd: h.ctx.cwd, env: {}, ...scope, toolCallId: null, deadlineMs: 60000, foregroundWindowMs: 0 });
+	let reply: JobsViewReply | undefined;
+	h.events.on(JOBS_VIEW_EVENT, raw => { reply = raw as JobsViewReply; });
+	const query = () => { jobs.bind(h.ctx); h.events.emit(JOBS_VIEW_REQUEST_EVENT, { version: 1, requestId: "partial", detailExecutionId: job.executionId }); return reply!; };
+	const bad = (branchAnchor: string) => ({ type: "custom" as const, customType: JOBS_HISTORY_ENTRY, data: { version: 999, sessionId: "session-a", branchAnchor } });
+	h.entries.push(bad("sibling"));
+	assert.equal(query().historyIncomplete, undefined, "sibling corruption does not affect this branch");
+	h.entries.push(bad("leaf-a"));
+	const partial = query();
+	assert.equal(partial.availability, "ready"); assert.equal(partial.historyIncomplete, true);
+	assert.equal(partial.records?.[0]?.status, "running");
+	assert.match(jobItems({ records: partial.records!, historyIncomplete: true })[0]!.detail().join("\n"), /History incomplete[\s\S]*healthy-live-job/);
+	createJobsUi({ composer: createAboveEditor(), setTimer: h.setTimer, clearTimer: h.clearTimer })(h.pi); h.fire("session_start");
+	assert.match(lines(h.widget, 36, 160).join("\n"), /Jobs \(0\/\? done\).*1 running.*history incomplete/);
+	await h.commands.get("jobs-ui")!("list", h.ctx);
+	assert.match(h.selects.at(-1)!.join("\n"), /History incomplete[\s\S]*healthy-live-job/);
+	assert.deepEqual(h.wakes, []);
+});
+
+test("persisted running is unconfirmed after reload; graceful shutdown persists interrupted", async t => {
+	const dir = await scratch(); const h = harness();
+	const fake = fakeBashOperations({ onAbort: execution => execution.close(null) });
+	const owner = createBashExecutionOwner({ operations: fake.operations });
+	bindAsyncBash(h.pi, owner); h.fire("session_start");
+	t.after(async () => { await owner.shutdown(); await rm(dir, { recursive: true, force: true }); });
+	const job = await owner.start({ command: "sleep 30", cwd: dir, env: {}, ...scope, toolCallId: "fixture", deadlineMs: 60000, foregroundWindowMs: 0 });
+	const restore = () => {
+		const next = harness(); next.entries.push(...structuredClone(h.entries));
+		const view = registerJobsView(next.pi, { list: () => [], subscribeDisplay: () => () => {} }, () => "ready"); view.bind(next.ctx);
+		let reply: JobsViewReply | undefined; next.events.on(JOBS_VIEW_EVENT, raw => { reply = raw as JobsViewReply; });
+		next.events.emit(JOBS_VIEW_REQUEST_EVENT, { version: 1, requestId: "reload", detailExecutionId: job.executionId });
+		view.dispose(); return reply!.records![0]!;
+	};
+	const missing = restore();
+	assert.equal(missing.status, "unconfirmed"); assert.equal(missing.exitCode, null);
+	assert.match(jobRows({ records: [missing] }, 120).join("\n"), /Jobs \(0\/1 done\).*1 unconfirmed/);
+	assert.match(jobItems({ records: [missing] })[0]!.detail().join("\n"), /Activity unconfirmed/);
+	h.fire("session_shutdown"); await owner.shutdown(); await Promise.resolve();
+	assert.equal(restore().status, "interrupted");
+});
+
+test("Jobs query timeout retains labelled detail and accepts a correlated late reply", async () => {
+	const h = harness(); createJobsUi({ setTimer: h.setTimer, clearTimer: h.clearTimer })(h.pi); h.fire("session_start");
+	let requestId = ""; h.events.on(JOBS_VIEW_REQUEST_EVENT, raw => { requestId = (raw as { requestId: string }).requestId; });
+	h.events.emit(JOBS_VIEW_CHANGED_EVENT, { version: 1, generation: "1" });
+	const answer = (status: "running" | "exited") => h.events.emit(JOBS_VIEW_EVENT, { version: 1, requestId, ownerSessionId: "session-a", anchor: "leaf-a", generation: "1", availability: "ready", records: [record({ executionId: "cached", status, terminalAt: status === "running" ? null : 5000 })] });
+	answer("running");
+	h.events.emit(JOBS_VIEW_CHANGED_EVENT, { version: 1, generation: "1" });
+	h.timers.find(timer => timer.ms === 4000)!.cb();
+	assert.match(lines(h.widget).join("\n"), /Jobs.*unavailable/);
+	await h.commands.get("jobs-ui")!("expand", h.ctx);
+	assert.match(lines(h.widget).join("\n"), /unconfirmed/);
+	answer("exited");
+	assert.match(lines(h.widget).join("\n"), /Jobs \(1\/1 done\)/);
+	h.fire("session_shutdown");
+});
+
 test("jobs view sorts running jobs before stopped jobs and keeps start time ascending", () => {
 	const h = harness();
 	const view = (executionId: string, status: BashExecutionView["status"], startedAt: number, background = true): BashExecutionView => ({
-		...record({ executionId, status, startedAt, terminalAt: status === "running" ? null : startedAt + 10, exitCode: status === "exited" ? 0 : null }),
+		...record({ executionId, status, startedAt, terminalAt: status === "running" ? null : startedAt + 10, exitCode: status === "exited" ? 0 : null }), status,
 		owner: "pi-bash", sessionId: "session-a", branchAnchor: "leaf-a", toolCallId: null,
 		commandPreview: executionId, deadlineAt: 60_000, timeoutAt: null, overdue: false, checkpoint: 0, output: "", truncated: false, background,
 	});
@@ -547,7 +727,7 @@ test("background snapshots remain complete across display-size boundaries", () =
 		const views: BashExecutionView[] = Array.from({ length: count }, (_, index) => {
 			const background = index < count - 8;
 			return {
-				...record({ executionId: `exec_${String(index).padStart(4, "0")}`, status: background ? "running" : "exited", exitCode: background ? null : 0, terminalAt: background ? null : 2_000, startedAt: index }),
+				...record({ executionId: `exec_${String(index).padStart(4, "0")}`, status: background ? "running" : "exited", exitCode: background ? null : 0, terminalAt: background ? null : 2_000, startedAt: index }), status: background ? "running" : "exited",
 				owner: "pi-bash", sessionId: "session-a", branchAnchor: "leaf-a", toolCallId: null,
 				commandPreview: `command-${index}`, deadlineAt: 60_000, timeoutAt: null, overdue: false, checkpoint: 0, output: "", truncated: false, background,
 			};
@@ -599,6 +779,8 @@ test("unavailable sources are not rendered as zero running jobs", async () => {
 	assert.equal(otherUi.widget, undefined);
 
 	const untrusted = harness("tui", false);
+	let historyReads = 0;
+	Object.assign(untrusted.ctx.sessionManager, { getEntries() { historyReads++; return []; } });
 	const untrustedJobs = registerJobsView(untrusted.pi, { list() { throw new Error("private store"); }, subscribeDisplay: () => () => {} }, () => "ready");
 	untrustedJobs.bind(untrusted.ctx);
 	const denied: JobsViewReply[] = [];
@@ -606,6 +788,7 @@ test("unavailable sources are not rendered as zero running jobs", async () => {
 	untrusted.events.emit(JOBS_VIEW_REQUEST_EVENT, { version: JOBS_VIEW_VERSION, requestId: "trust" });
 	assert.equal(denied[0]?.reason, "untrusted");
 	assert.equal(denied[0]?.availability, "unavailable");
+	assert.equal(historyReads, 0, "untrusted history must not be read");
 });
 
 test("foreign and stale replies are not an empty local jobs list", () => {

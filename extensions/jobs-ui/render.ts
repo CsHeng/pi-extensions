@@ -9,6 +9,7 @@ const plainTheme: JobsUiTheme = { fg: (_color, text) => text };
 export const JOBS_UI_LIST_HINT = "/jobs-ui list";
 
 export interface JobsUiView {
+	historyIncomplete?: boolean;
 	unavailable?: string;
 	records?: JobsViewRecord[];
 }
@@ -50,6 +51,7 @@ function jobState(record: JobsViewRecord, now: number): { glyph: string; tone: P
 			return record.exitCode === 0
 				? { glyph: "✓", tone: "success", detail: "" }
 				: { glyph: "✗", tone: "error", detail: `exit ${record.exitCode}` };
+		case "unconfirmed": return { glyph: "?", tone: "warning", detail: "unconfirmed" };
 		case "timeout": return { glyph: "⊘", tone: "warning", detail: "timeout" };
 		case "interrupted": return { glyph: "⊘", tone: "warning", detail: "interrupted" };
 		default: return { glyph: "⊘", tone: "dim", detail: record.status };
@@ -69,8 +71,11 @@ export function jobItems(view: JobsUiView, now = Date.now()): InspectionItem[] {
 			key: record.executionId, glyph: state.glyph, tone: state.tone, name: "", activity: command,
 			tail: [record.status === "running" ? (record.overdue ? "past checkpoint" : "") : state.detail, elapsed(record, now)].filter(Boolean).join(" · "),
 			detail: () => [
+				...(view.unavailable ? [`Cached jobs · unavailable (${view.unavailable})`] : []),
+				...(view.historyIncomplete ? ["History incomplete; showing independently known jobs."] : []),
 				`Job: ${clean(record.label)}`, `Command: ${command}`,
 				`Status: ${record.status}${record.status === "exited" && record.exitCode === 0 ? " · exit 0" : state.detail ? ` · ${state.detail}` : ""}`,
+				...(record.status === "unconfirmed" ? ["Activity unconfirmed; this record does not establish a live process."] : []),
 				`Started: ${instant(record.startedAt)}`,
 				...(record.terminalAt === null ? [] : [`Finished: ${instant(record.terminalAt)}`]),
 				`Elapsed: ${elapsed(record, now)}`,
@@ -102,11 +107,12 @@ function jobHeading(view: JobsUiView, width: number, folded: boolean, theme: Job
 	if (!records) return undefined;
 	const running = records.filter((record) => record.status === "running");
 	const overdue = running.filter((record) => record.overdue === true).length;
+	const unconfirmed = records.filter(record => record.status === "unconfirmed").length;
 	return panelHeading({
 		title: "Jobs",
-		progress: `${records.length - running.length}/${records.length} done`,
+		progress: `${records.length - running.length - unconfirmed}/${view.historyIncomplete ? "?" : records.length} done`,
 		focus: running.length ? [`${running.length} running`] : [],
-		alerts: overdue ? [`${overdue} past checkpoint`] : [],
+		alerts: [...(view.historyIncomplete ? ["history incomplete"] : []), ...(overdue ? [`${overdue} past checkpoint`] : []), ...(unconfirmed ? [`${unconfirmed} unconfirmed`] : [])],
 	}, width, { folded, theme: panel });
 }
 

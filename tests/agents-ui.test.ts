@@ -22,6 +22,8 @@ import {
 	sessionHelpText,
 	shortLabel,
 	agentsInlineBudget,
+	projectAgentsView,
+	agentInspectionItems,
 } from "../extensions/agents-ui/render.ts";
 import { OBSERVER_EVENT, OBSERVER_VERSION, type ObserverSnapshot } from "../extensions/agents/observer-events.ts";
 import {
@@ -96,7 +98,8 @@ test("list rows and detail surface token usage, cost, turns, and top-of-detail s
 	const staleOverlay = new AgentsOverlay(overlayModel({ kind: "ready", reply }, snapshot({ tasks: [live] })), { terminal: { rows: 16 }, requestRender() {} } as TUI, () => {}, { now: () => OBSERVER_STALE_MS + 1 });
 	staleOverlay.handleInput("enter");
 	const staleDetail = staleOverlay.render(140, 12).join("\n");
-	assert.match(staleDetail, /Live observation stale · record unavailable/);
+	assert.match(staleDetail, /Live observation stale · activity unconfirmed/);
+	assert.match(staleDetail, /Elapsed \(last observed\):/);
 	assert.match(staleDetail, /Usage: ↑13k ↓1\.8k.*\$0\.420 · turns: 9/);
 });
 
@@ -587,7 +590,7 @@ test("detail follows selected identity across reorder and reports unavailable af
 	overlay.handleInput("enter");
 	assert.match(overlay.render(80, 24).join("\n"), /second assignment/);
 	clock = OBSERVER_STALE_MS + 1;
-	assert.match(overlay.render(80, 24).join("\n"), /stale · record unavailable/);
+	assert.match(overlay.render(80, 24).join("\n"), /stale · activity unconfirmed/);
 	overlay.handleInput("escape");
 	assert.match(overlay.render(80, 24).join("\n"), /observation stale/);
 });
@@ -1301,7 +1304,8 @@ test("agents summary is one line and does not copy live rows, history, or costs"
 	assert.equal(requestCount(host.pi), requestsBeforeHeartbeat, "observer heartbeats do not scan history");
 	answer(host.pi, sessionReply({
 		requestId: lastRequest(host.pi).requestId,
-		summary: { agents: 7, acceptedEpisodes: 40, states: { idle: 4, queued: 1, running: 1, interrupted: 0, closed: 1 }, liveAgents: 0 },
+		live: live.tasks,
+		summary: { agents: 7, acceptedEpisodes: 40, states: { idle: 4, queued: 1, running: 1, interrupted: 0, closed: 1 }, liveAgents: 2 },
 		history: { state: "ready", pageSize: 20, page: 0, totalRows: 40, totalPages: 2, rows: [historyRow()] },
 	}));
 	const shown = host.content(80).filter(line => line.trim().length > 0);
@@ -1339,7 +1343,8 @@ test("title click toggles inline expansion and never opens the overlay", async (
 	host.pi.events.emit(OBSERVER_EVENT, snapshot({ requestedTasks: 2, admittedTasks: 2, launchedChildren: 2, activeChildren: 1, tasks: [task(), task({ id: "wait", ordinal: 2, status: "pending" })] }));
 	answer(host.pi, sessionReply({
 		requestId: lastRequest(host.pi).requestId,
-		summary: { agents: 2, acceptedEpisodes: 2, states: { idle: 1, queued: 1, running: 1, interrupted: 0, closed: 0 }, liveAgents: 0 },
+		live: [task(), task({ id: "wait", ordinal: 2, status: "pending" })],
+		summary: { agents: 3, acceptedEpisodes: 3, states: { idle: 1, queued: 1, running: 1, interrupted: 0, closed: 0 }, liveAgents: 2 },
 	}));
 	const agentLines = () => host.content(80).filter(line => /Agents|Explorer:|Worker:/.test(line));
 	const folded = agentLines();
@@ -1440,6 +1445,103 @@ test("opening and closing details leaves summary visibility unchanged", async ()
 	assert.equal(host.panel, undefined);
 });
 
+test("retained completion restores the same summary, list and detail after start, tree and restart", async () => {
+	let clock = 5_000;
+	const host = summaryHost({ now: () => clock });
+	const row = historyRow({ label: "Restored work", elapsedMs: 37_000, route: { provider: "saved-provider", model: "saved-model", thinking: "low" } });
+	for (const boundary of ["session_start", "session_tree", "session_start"]) {
+		await host.pi.handlers.get(boundary)?.({}, host.ctx);
+		answer(host.pi, sessionReply({ requestId: lastRequest(host.pi).requestId, history: { state: "ready", pageSize: 20, page: 0, totalRows: 1, totalPages: 1, rows: [row] } }));
+		await host.pi.commands.get(AGENTS_UI_COMMAND)!.handler("expand", host.ctx);
+		assert.match(host.content(120).join("\n"), /Agents \(1\/1 done\)[\s\S]*Restored work.*succeeded.*37s/);
+		clock += OBSERVER_STALE_MS + 1;
+		host.tick();
+		assert.doesNotMatch(host.content(120).join("\n"), /unknown|stale/);
+		void host.pi.commands.get(AGENTS_UI_COMMAND)!.handler("list", host.ctx);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.match(host.panel!.render(120, 30).join("\n"), /0 live.*1 agent/);
+		host.panel!.handleInput("h"); host.panel!.handleInput("enter");
+		const detail = host.panel!.render(120, 30).join("\n");
+		assert.match(detail, /State: idle · outcome: succeeded/);
+		assert.match(detail, /Elapsed: 37s/);
+		assert.match(detail, /Route: saved-provider saved-model low/);
+		assert.match(detail, /Usage:.*agent history/);
+		assert.match(detail, /report complete/);
+		await host.closeDetails();
+		if (boundary === "session_tree") await host.pi.handlers.get("session_shutdown")?.({});
+	}
+	await host.pi.handlers.get("session_shutdown")?.({});
+});
+
+test("unconfirmed execution on another history page remains unknown in both headings", () => {
+	const row = historyRow({ handle: "Unconfirmed", state: "running", latestOutcome: "unknown" });
+	const reply = sessionReply({
+		summary: { agents: 21, acceptedEpisodes: 21, states: { idle: 20, running: 1, queued: 0, closed: 0, interrupted: 0 }, liveAgents: 0 },
+		history: { state: "ready", pageSize: 20, page: 0, totalRows: 21, totalPages: 2, rows: [historyRow()] },
+	});
+	for (const page of [0, 1]) {
+		reply.history = { ...reply.history, page, rows: page === 0 ? [historyRow()] : [row] };
+		const model = overlayModel({ kind: "ready", reply });
+		const projection = projectAgentsView(model, 0);
+		assert.deepEqual(projection.counts, { running: "unknown", queued: 0, agents: 21 });
+		const panel = new AgentsOverlay(model, { requestRender() {} } as TUI, () => {});
+		const text = panel.render(120, 30).join("\n");
+		assert.match(text, /\? live.*21 agents/);
+		assert.doesNotMatch(text, /No live agents/);
+		if (page === 1) {
+			panel.handleInput("h"); panel.handleInput("enter");
+			assert.match(panel.render(120, 30).join("\n"), /State: running\? · outcome: unknown[\s\S]*Activity unconfirmed/);
+		}
+	}
+});
+
+test("a terminal observer cannot make global uncertainty depend on the selected history page", () => {
+	const terminal = settledTask({ id: "AwaitingInventory", episode: 1 });
+	const pending = historyRow({ handle: terminal.id, episode: 1, state: "running", latestOutcome: "unknown" });
+	const reply = sessionReply({
+		summary: { agents: 21, acceptedEpisodes: 21, states: { idle: 20, running: 1, queued: 0, closed: 0, interrupted: 0 }, liveAgents: 0 },
+		history: { state: "ready", pageSize: 20, page: 0, totalRows: 21, totalPages: 2, rows: [historyRow()] },
+	});
+	for (const confirmed of [false, true]) {
+		if (confirmed) reply.summary!.states = { idle: 21, running: 0, queued: 0, closed: 0, interrupted: 0 };
+		for (const page of [0, 1]) {
+			reply.history = { ...reply.history, page, rows: page === 0 ? [historyRow()] : [{ ...pending, ...(confirmed ? { state: "idle", latestOutcome: "succeeded" } as const : {}) }] };
+			const model = overlayModel({ kind: "ready", reply }, snapshot({ phase: "settled", activeChildren: 0, tasks: [terminal] }));
+			assert.deepEqual(projectAgentsView(model, 0).counts, { running: confirmed ? 0 : "unknown", queued: 0, agents: 21 });
+		}
+	}
+});
+
+test("partial and unavailable inventory keep cached detail reachable without a complete-looking summary", () => {
+	const row = historyRow({ label: "Retained result", elapsedMs: 37_000 });
+	for (const partial of [false, true]) {
+		const reply = sessionReply({ inventory: { state: "ready", complete: !partial, unreadableRecords: partial ? 1 : 0 },
+			history: { state: "ready", pageSize: 20, page: 0, totalRows: 1, totalPages: 1, rows: [row] } });
+		const model = overlayModel(partial ? { kind: "ready", reply } : { kind: "unavailable", reason: "core_timeout", reply });
+		const projection = projectAgentsView(model, 0);
+		assert.deepEqual(projection.counts, { running: "unknown", queued: 0, agents: "unknown" });
+		const item = agentInspectionItems(projection)[0]!;
+		assert.equal(item.activity, "succeeded");
+		const panel = new AgentsOverlay(model, { requestRender() {} } as TUI, () => {}, { detailKey: item.key });
+		const detail = panel.render(120, 30).join("\n");
+		assert.match(detail, /Retained result[\s\S]*outcome: succeeded[\s\S]*Elapsed: 37s/);
+		if (!partial) assert.match(detail, /Cached history · unavailable \(core_timeout\)/);
+	}
+});
+
+test("retained terminal evidence supersedes stale observation in counts and exact-episode detail", () => {
+	const live = task({ id: "SameAgent", episode: 1, elapsedMs: 1_000 });
+	const row = historyRow({ handle: live.id, episode: 1, elapsedMs: 37_000 });
+	const reply = sessionReply({ history: { state: "ready", pageSize: 20, page: 0, totalRows: 1, totalPages: 1, rows: [row] } });
+	const model = overlayModel({ kind: "ready", reply }, snapshot({ tasks: [live] }));
+	const projection = projectAgentsView(model, OBSERVER_STALE_MS + 1);
+	assert.deepEqual(projection.counts, { running: 0, queued: 0, agents: 1 });
+	const items = agentInspectionItems(projection);
+	assert.equal(items.length, 1);
+	assert.equal(items[0]!.activity, "succeeded");
+	assert.match(items[0]!.detail().join("\n"), /outcome: succeeded[\s\S]*Elapsed: 37s/);
+});
+
 test("unavailable inventory keeps total unknown even with a fresh running numerator", async () => {
 	const host = summaryHost({ enableWidget: true });
 	await host.pi.handlers.get("session_start")?.({}, host.ctx);
@@ -1468,7 +1570,7 @@ test("stale live facts show unknown instead of a running claim", async () => {
 	let clock = 5_000;
 	const host = summaryHost({ enableWidget: true, now: () => clock });
 	await host.pi.handlers.get("session_start")?.({}, host.ctx);
-	answer(host.pi, sessionReply({ requestId: lastRequest(host.pi).requestId, summary: { agents: 4, acceptedEpisodes: 4, states: { idle: 3, queued: 0, running: 1, interrupted: 0, closed: 0 }, liveAgents: 0 } }));
+	answer(host.pi, sessionReply({ requestId: lastRequest(host.pi).requestId, live: [task()], summary: { agents: 4, acceptedEpisodes: 4, states: { idle: 3, queued: 0, running: 1, interrupted: 0, closed: 0 }, liveAgents: 1 } }));
 	host.pi.events.emit(OBSERVER_EVENT, snapshot());
 	assert.match(host.content(80).join("\n"), /1 running/);
 	const requests = requestCount(host.pi);
@@ -1491,6 +1593,7 @@ test("late-mounted inline view uses correlated session live facts without an obs
 	}));
 	await host.pi.commands.get(AGENTS_UI_COMMAND)!.handler("expand", host.ctx);
 	assert.match(host.content(80).join("\n"), /Work LateAgent.*running/);
+	assert.match(host.content(80)[0] ?? "", /Agents \(0\/1 done\) 1 running/);
 	assert.equal(host.panel, undefined);
 	clock += OBSERVER_STALE_MS + 1;
 	host.tick();
@@ -1543,7 +1646,7 @@ test("expand and collapse stay inline, independent of visibility, and do not ope
 	const host = summaryHost({ enableWidget: true });
 	await host.pi.handlers.get("session_start")?.({}, host.ctx);
 	host.pi.events.emit(OBSERVER_EVENT, snapshot());
-	answer(host.pi, sessionReply({ requestId: lastRequest(host.pi).requestId, summary: { agents: 2, acceptedEpisodes: 2, states: { idle: 1, queued: 0, running: 1, interrupted: 0, closed: 0 }, liveAgents: 0 } }));
+	answer(host.pi, sessionReply({ requestId: lastRequest(host.pi).requestId, live: [task()], summary: { agents: 2, acceptedEpisodes: 2, states: { idle: 1, queued: 0, running: 1, interrupted: 0, closed: 0 }, liveAgents: 1 } }));
 	const command = host.pi.commands.get(AGENTS_UI_COMMAND)!;
 	await command.handler("expand", host.ctx);
 	assert.equal(host.panel, undefined, "expand does not open the overlay");

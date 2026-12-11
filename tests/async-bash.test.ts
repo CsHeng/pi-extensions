@@ -557,6 +557,7 @@ test("omitted wait is 180 seconds and an explicit duration above the old caps is
 		async shutdown() {},
 		list() { return []; },
 		subscribeDisplay() { return () => {}; },
+		subscribeHistory() { return () => {}; },
 	};
 	const tool = asyncBashTool(owner);
 	const ctx = toolContext();

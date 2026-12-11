@@ -16,6 +16,7 @@ import { registerContinuationTool } from "../extensions/agents/continuation.ts";
 import { SESSION_VIEW_EVENT, type SessionViewReply } from "../extensions/agents/session-view.ts";
 import { createAgentsUiExtension } from "../extensions/agents-ui/index.ts";
 import type { AgentsOverlay } from "../extensions/agents-ui/component.ts";
+import type { AboveEditorComposer, AboveEditorContribution } from "../extensions/shared/above-editor.ts";
 
 const exec = promisify(execFile);
 async function until(predicate: () => boolean): Promise<void> {
@@ -71,6 +72,8 @@ test("37 retained handles and 49 episodes survive real core-to-overlay paging an
 		const commands = new Map<string, { handler: (args: string, ctx: ExtensionContext) => Promise<unknown> }>();
 		let reply: SessionViewReply | undefined;
 		let panel: AgentsOverlay | undefined;
+		let contribution: AboveEditorContribution | undefined;
+		const composer: AboveEditorComposer = { attach() {}, set(_slot, value) { contribution = value; return true; }, focus() { return true; }, invalidate() { return true; }, slots() { return []; } };
 		const pi = { on(name: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
 			registerCommand(name: string, value: { handler: (args: string, ctx: ExtensionContext) => Promise<unknown> }) { commands.set(name, value); },
 			registerShortcut() {}, registerTool() {}, appendEntry() {}, sendMessage() {}, sendUserMessage() {}, getActiveTools: () => [],
@@ -78,7 +81,7 @@ test("37 retained handles and 49 episodes survive real core-to-overlay paging an
 				emit(name: string, data: unknown) { if (name === SESSION_VIEW_EVENT) reply = data as SessionViewReply; for (const fn of listeners.get(name) ?? []) fn(data); } },
 		} as unknown as ExtensionAPI;
 		const model = { provider: "synthetic", id: "parent", reasoning: false };
-		const ctx = { cwd: repo, mode: "tui", model, thinkingLevel: "off", scopedModels: [], modelRegistry: { getAll: () => [model], getAvailable: () => [model] }, isProjectTrusted: () => true,
+		const ctx = { cwd: repo, mode: "tui", hasUI: true, model, thinkingLevel: "off", scopedModels: [], modelRegistry: { getAll: () => [model], getAvailable: () => [model] }, isProjectTrusted: () => true,
 			sessionManager: { getSessionId: () => owner.parentSessionId, getLeafId: () => owner.anchor, getBranch: () => owner.branch.map(id => ({ id })) },
 			ui: { setWidget() {}, setStatus() {}, custom: (factory: (tui: TUI, theme: unknown, kb: unknown, done: (value: null) => void) => AgentsOverlay) => new Promise(resolve => { panel = factory({ requestRender() {}, terminal: { rows: 24, columns: 80 } } as TUI, undefined, undefined, resolve); }) },
 		} as unknown as ExtensionContext;
@@ -89,9 +92,17 @@ test("37 retained handles and 49 episodes survive real core-to-overlay paging an
 			options.onChildSettled?.();
 			return { id: options.task.id, role: options.task.role, status: "succeeded", output: "done", stderr: "", usage: { ...emptyUsage(), turns: 1 }, durationMs: 1, changedPaths: [], convergence: "not-applicable", reportComplete: true, observation: observation(`child-${child}`, "entry") };
 		} });
-		createAgentsUiExtension()(pi);
+		createAgentsUiExtension({ composer })(pi);
 		const event = async (name: string) => { for (const fn of handlers.get(name) ?? []) await fn({}, ctx); };
-		return { ctx, service, event, get reply() { return reply; }, get panel() { return panel!; }, open: async () => { void commands.get("agents-ui")!.handler("list", ctx); await until(() => !!panel && !!reply); } };
+		const summary = () => {
+			const frame = contribution?.render(120, 48, undefined);
+			return (Array.isArray(frame) ? frame : frame?.lines ?? []).join("\n");
+		};
+		return { ctx, service, event, summary, get reply() { return reply; }, get panel() { return panel!; }, open: async () => {
+			const previous = reply?.requestId;
+			void commands.get("agents-ui")!.handler("list", ctx);
+			await until(() => !!panel && !!reply && reply.requestId !== previous);
+		} };
 	};
 	const mounted = mount();
 	t.after(async () => { release(); await mounted.event("session_shutdown"); });
@@ -143,6 +154,18 @@ test("37 retained handles and 49 episodes survive real core-to-overlay paging an
 	assert.equal(reloaded.reply!.summary!.acceptedEpisodes, 49);
 	assert.equal(reloaded.reply!.usage!.assistantTurns, 49);
 	assert.equal(reloaded.reply!.live.length, 0);
+	assert.match(reloaded.summary(), /Agents \(37\/37 done\)/);
+	assert.match(reloaded.panel.render(120, 30).join("\n"), /0 live.*37 agents/);
+	reloaded.panel.handleInput("h"); reloaded.panel.handleInput("enter");
+	const first = reloaded.reply!.history.rows[0]!;
+	assert.ok(reloaded.panel.render(120, 30).join("\n").includes(`State: ${first.state} · outcome: ${first.latestOutcome}`));
+	owner.anchor = "earlier-prompt"; owner.branch = ["earlier-prompt"];
+	await reloaded.event("session_tree");
+	await reloaded.open();
+	assert.match(reloaded.summary(), /Agents \(37\/37 done\)/);
+	assert.equal(reloaded.reply!.history.rows.every(row => !row.onCurrentBranch), true);
+	reloaded.panel.handleInput("h"); reloaded.panel.handleInput("enter");
+	assert.match(reloaded.panel.render(120, 30).join("\n"), /State:.*off-branch/);
 	assert.equal(launches, calls, "viewing retained history never launches a child");
 	assert.deepEqual(await bytes(join(base, "agent")), before, "reload query does not mutate retained evidence");
 });

@@ -74,7 +74,7 @@ test("malformed bash control calls name the correction and do not describe a sta
 
 test("registered bash rejects the observed malformed payload before start", async () => {
 	let started = 0;
-	const owner = { startCount: 0, start: async () => { started += 1; throw new Error("started"); }, inspect: () => undefined, list: () => [], subscribeDisplay: () => () => {}, wait: async () => { throw new Error("mutated"); }, renew: () => { throw new Error("mutated"); }, cancel: async () => { throw new Error("mutated"); }, interruptOthers: async () => {}, shutdown: async () => {} } as BashExecutionOwner;
+	const owner = { startCount: 0, start: async () => { started += 1; throw new Error("started"); }, inspect: () => undefined, list: () => [], subscribeDisplay: () => () => {}, subscribeHistory: () => () => {}, wait: async () => { throw new Error("mutated"); }, renew: () => { throw new Error("mutated"); }, cancel: async () => { throw new Error("mutated"); }, interruptOthers: async () => {}, shutdown: async () => {} } as BashExecutionOwner;
 	const tools = new Map<string, { execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: ExtensionContext) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> }>();
 	const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => void>>();
 	const pi = {

@@ -18,7 +18,7 @@ for (const mode of ["on", "compact"]) test(`installed Pi and real CC ${mode}: fl
 	try { await access(cc); } catch { t.skip("requires installed CC; no package installation performed"); return; }
 	const base = await mkdtemp(join(tmpdir(), "observer-cc-tui-"));
 	const agent = join(base, "agent"); await mkdir(agent);
-	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], compaction: { enabled: false } }));
+	await writeFile(join(agent, "settings.json"), JSON.stringify({ packages: [], radiusIntroShown: true, compaction: { enabled: false } }));
 	await writeFile(join(agent, "claude-code-style.json"), JSON.stringify({ mode, showStartupHeader: false, enableWorkingMessage: false, enableSessionReference: false, enableAgentAutocomplete: false }));
 	const args = ["pi", "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-session", "--approve",
 		"-e", join(root, "extensions/agents-ui/index.ts"), "-e", cc,

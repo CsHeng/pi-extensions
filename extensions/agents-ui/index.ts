@@ -27,11 +27,10 @@ import {
 	formatAgentsInspection,
 	agentInspectionItems,
 	isLiveTask,
-	observationAt,
+	projectAgentsView,
 	agentsInlineBudget,
 	agentsSummaryHasState,
 	type AgentsInlineModel,
-	type AgentsSummaryCounts,
 } from "./render.ts";
 
 export {
@@ -194,23 +193,6 @@ export function createAgentsUiExtension(
 			composer.set("agents", undefined);
 		};
 
-		const summaryCounts = (): AgentsSummaryCounts => {
-			if (!ctx?.isProjectTrusted()) return { running: "unknown", queued: 0, agents: "unknown" };
-			let running: AgentsSummaryCounts["running"] = "unknown";
-			let queued = 0;
-			if (current) {
-				const fresh = isSettled(current.snapshot) || !isStaleCache(current, now());
-				if (fresh) {
-					running = current.snapshot.tasks.filter(task => task.status === "running").length;
-					queued = current.snapshot.tasks.filter(task => task.status === "pending").length;
-				}
-			}
-			const reply = sessionView.reply;
-			const inventoryReady = sessionView.kind !== "unavailable" && sessionView.kind !== "idle"
-				&& reply?.inventory.state === "ready" && reply.summary != null;
-			return { running, queued, agents: inventoryReady && reply?.summary ? reply.summary.agents : "unknown" };
-		};
-
 		const armStale = (): void => {
 			stopStale();
 			const model = displayed();
@@ -225,23 +207,11 @@ export function createAgentsUiExtension(
 			}, remaining);
 		};
 
-		const inlineModel = (): AgentsInlineModel => {
-			const counts = summaryCounts();
-			if (!ctx?.isProjectTrusted()) return { counts };
-			const model = displayed();
-			const reply = sessionView.reply;
-			const historyReady = sessionView.kind !== "unavailable" && sessionView.kind !== "idle"
-				&& reply?.inventory.state === "ready" && reply.history.state === "ready" && reply.summary != null;
-			return {
-				counts,
-				...observationAt(model.snapshot, model.receivedAt, now()),
-				...(historyReady && reply ? { history: reply.history.rows, historyTotal: reply.history.totalRows } : {}),
-			};
-		};
+		const inlineModel = (): AgentsInlineModel => projectAgentsView(displayed(), now());
 
 		const publishSummary = (): void => {
-			const counts = summaryCounts();
-			if (!summaryWanted() || !ctx || summaryFailed || !(enableWidget || agentsSummaryHasState(counts) || displayed().snapshot?.tasks.length)) {
+			const model = inlineModel();
+			if (!summaryWanted() || !ctx || summaryFailed || !(enableWidget || agentsSummaryHasState(model.counts) || model.tasks?.length || model.historyTotal)) {
 				releaseSummary();
 				return;
 			}

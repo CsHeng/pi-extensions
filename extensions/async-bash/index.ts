@@ -203,7 +203,10 @@ export function bindAsyncBash(pi: ExtensionAPI, owner: BashExecutionOwner = crea
 		dispositions.set(details.executionId, "observed");
 		publish();
 	});
-	pi.on("session_shutdown", async () => { jobs.unbind(); await owner.shutdown(); });
+	pi.on("session_shutdown", async () => {
+		// Persist the native close result while this session is still bound.
+		try { await owner.shutdown(); } finally { jobs.unbind(); }
+	});
 }
 
 export default function asyncBashExtension(pi: ExtensionAPI): void {

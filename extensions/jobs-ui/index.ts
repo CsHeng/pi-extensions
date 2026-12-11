@@ -32,8 +32,8 @@ export interface JobsUiOptions {
 type Display =
 	| { kind: "idle" }
 	| { kind: "waiting" }
-	| { kind: "unavailable"; reason: string }
-	| { kind: "ready"; anchor: string | null; records: JobsViewRecord[] };
+	| { kind: "unavailable"; reason: string; anchor?: string | null; records?: JobsViewRecord[] }
+	| { kind: "ready"; anchor: string | null; records: JobsViewRecord[]; historyIncomplete?: true };
 
 interface PendingQuery { detailExecutionId?: string; requestId: string; sessionId: string; anchor: string | null }
 
@@ -94,13 +94,14 @@ export function createJobsUi(options: JobsUiOptions = {}): (pi: ExtensionAPI) =>
 		// New messages advance the leaf within a branch. A validated ancestor snapshot still belongs to it.
 		const currentScope = () => {
 			if (!ctx?.isProjectTrusted() || ctx.sessionManager.getSessionId() !== ownerSession) return false;
-			const anchor = display.kind === "ready" ? display.anchor : null;
+			const anchor = display.kind === "ready" || display.kind === "unavailable" ? display.anchor ?? null : null;
 			return anchor === null || anchor === leafId(ctx) || ctx.sessionManager.getBranch().some(entry => entry.id === anchor);
 		};
 		const currentView = (): JobsUiView => {
 			if (!currentScope()) return { unavailable: "stale" };
-			if (display.kind === "ready") return { records: display.records };
-			if (display.kind === "unavailable" || display.kind === "waiting") return { unavailable: display.kind === "waiting" ? "unreachable" : display.reason };
+			if (display.kind === "ready") return { records: display.records, ...(display.historyIncomplete ? { historyIncomplete: true } : {}) };
+			if (display.kind === "unavailable") return { unavailable: display.reason, ...(display.records ? { records: display.records } : {}) };
+			if (display.kind === "waiting") return { unavailable: "unreachable" };
 			return {};
 		};
 		const needsTick = () => (visible || inspections.size > 0) && tui() && display.kind === "ready" && display.records.some((record) => record.status === "running");
@@ -139,14 +140,19 @@ export function createJobsUi(options: JobsUiOptions = {}): (pi: ExtensionAPI) =>
 			const detailExecutionId = [...inspections].at(-1)?.detailKey();
 			const detail = detailExecutionId === undefined ? {} : { detailExecutionId };
 			pending = { requestId, sessionId, anchor: leafId(ctx), ...detail };
-			if (display.kind !== "ready") display = { kind: "waiting" };
+			if (display.kind !== "ready" && !(display.kind === "unavailable" && display.records)) display = { kind: "waiting" };
 			pi.events.emit(JOBS_VIEW_REQUEST_EVENT, { version: JOBS_VIEW_VERSION, requestId, ...detail });
 			if (pending?.requestId === requestId) {
 				clearTimer();
 				timer = schedule(() => {
 					if (pending?.requestId !== requestId) return;
-					pending = undefined;
-					display = { kind: "unavailable", reason: "unreachable" };
+					timer = undefined;
+					// Keep correlation for a valid late reply and retain same-owner facts without claiming liveness.
+					const cached = display.kind === "ready" || display.kind === "unavailable" ? display : undefined;
+					display = { kind: "unavailable", reason: "unreachable", ...(cached?.records ? { anchor: cached.anchor, records: cached.records.map(record => {
+						const { overdue: _overdue, ...saved } = record;
+						return { ...saved, status: saved.status === "running" ? "unconfirmed" : saved.status };
+					}) } : {}) };
 					publish();
 				}, timeoutMs);
 			}
@@ -180,7 +186,7 @@ export function createJobsUi(options: JobsUiOptions = {}): (pi: ExtensionAPI) =>
 				clearTimer();
 				pinned = reply.generation;
 				display = reply.availability === "ready"
-					? { kind: "ready", anchor: reply.anchor, records: reply.records ?? [] }
+					? { kind: "ready", anchor: reply.anchor, records: reply.records ?? [], ...(reply.historyIncomplete ? { historyIncomplete: true } : {}) }
 					: { kind: "unavailable", reason: reply.reason ?? "unavailable" };
 				publish();
 			} catch { /* Display-only consumer. */ }
@@ -250,11 +256,12 @@ export function createJobsUi(options: JobsUiOptions = {}): (pi: ExtensionAPI) =>
 			const session = ownerSession, generation = pinned;
 			return () => {
 				const view = session === ownerSession && (generation === undefined || generation === pinned) ? currentView() : { unavailable: "stale" };
-				return { items: jobItems(view, now()), ...(view.unavailable !== undefined ? { unavailable: view.unavailable } : !view.records ? { unavailable: "unreachable" } : {}) };
+				return { items: jobItems(view, now()), ...(view.historyIncomplete ? { historyIncomplete: true } : {}), ...(view.unavailable !== undefined ? { unavailable: view.unavailable } : !view.records ? { unavailable: "unreachable" } : {}) };
 			};
 		};
 		const openList = async () => {
 			if (!tui() || !ctx) return;
+			if (display.kind !== "ready") query();
 			await inspect(ctx);
 		};
 		const handle = async (args: string, commandCtx: ExtensionContext) => {

@@ -124,6 +124,8 @@ export interface BashExecutionOwner {
 	list(scope: BashScope, detailExecutionId?: string): BashExecutionView[];
 	/** Display-fact invalidation only. The listener receives no output and cannot affect execution. */
 	subscribeDisplay(listener: () => void): () => void;
+	/** Background admission and terminal snapshots, before display/delivery; never per-output persistence. */
+	subscribeHistory(listener: (view: BashExecutionView) => void): () => void;
 	/** Ends at terminal, checkpoint, waitMs, abort or yield. Only terminal changes the execution. */
 	wait(executionId: string, scope: BashScope, options: { signal?: AbortSignal; yieldSignal?: AbortSignal; waitMs: number }): Promise<BashExecutionView>;
 	renew(executionId: string, scope: BashScope, deadlineMs: number): BashExecutionView;
@@ -177,6 +179,7 @@ export function createBashExecutionOwner(options: {
 }): BashExecutionOwner {
 	const records = new Map<string, ExecutionRecord>();
 	const displayListeners = new Set<() => void>();
+	const historyListeners = new Set<(view: BashExecutionView) => void>();
 	const maxOutputBytes = options.maxOutputBytes ?? OUTPUT_MAX_BYTES;
 	const now = options.now ?? Date.now;
 	let startCount = 0;
@@ -234,6 +237,14 @@ export function createBashExecutionOwner(options: {
 		lastOutputAt: record.lastOutputAt,
 	});
 
+	const retain = (record: ExecutionRecord): void => {
+		if (!record.background) return;
+		const view = viewOf(record, true);
+		for (const listener of historyListeners) {
+			try { listener(view); } catch { /* Retention failure cannot change the process outcome. */ }
+		}
+	};
+
 	const sameScope = (record: ExecutionRecord, scope: BashScope): boolean => inBashScope(record, scope);
 
 	const requireRecord = (executionId: string, scope: BashScope): ExecutionRecord => {
@@ -264,6 +275,7 @@ export function createBashExecutionOwner(options: {
 		const waiters = record.waiters;
 		record.waiters = [];
 		for (const waiter of waiters) waiter();
+		retain(record);
 		emit(record, status);
 		notifyDisplay();
 		record.resolveClosed();
@@ -376,7 +388,7 @@ export function createBashExecutionOwner(options: {
 				return viewOf(record);
 			}
 			const release = () => {
-				if (record.status === "running") { record.background = true; notifyDisplay(); }
+				if (record.status === "running") { record.background = true; retain(record); notifyDisplay(); }
 				return viewOf(record);
 			};
 			if (input.foregroundWindowMs <= 0) return release();
@@ -402,6 +414,10 @@ export function createBashExecutionOwner(options: {
 		subscribeDisplay(listener) {
 			displayListeners.add(listener);
 			return () => { displayListeners.delete(listener); };
+		},
+		subscribeHistory(listener) {
+			historyListeners.add(listener);
+			return () => { historyListeners.delete(listener); };
 		},
 		wait(executionId, scope, waitOptions) {
 			const record = requireRecord(executionId, scope);
@@ -477,7 +493,7 @@ export function createBashExecutionOwner(options: {
 
 export function inBashScope(record: { sessionId: string | null; branchAnchor: string | null }, scope: BashScope): boolean {
 	if (record.sessionId !== scope.sessionId) return false;
-	if (!record.branchAnchor || !scope.branchAnchor || record.branchAnchor === scope.branchAnchor) return true;
+	if (!record.branchAnchor || record.branchAnchor === scope.branchAnchor) return true;
 	return scope.branchIds?.includes(record.branchAnchor) === true;
 }
 

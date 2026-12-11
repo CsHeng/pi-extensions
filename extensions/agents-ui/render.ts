@@ -2,6 +2,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { ObserverSnapshot, ObserverTask, ObserverToolCall } from "../agents/observer-events.ts";
 import type { SessionViewHistoryRow, SessionViewReply } from "../agents/session-view.ts";
 import type { RecordedUsageProjection } from "../agents/observability.ts";
+import type { OverlaySnapshot } from "./component.ts";
 import { panelHeading, panelTheme, type PanelHeadingContent, type PanelTone } from "../shared/panel-heading.ts";
 import { formatPanelDuration as formatDuration } from "../shared/panel-rows.ts";
 import { formatUsageLane } from "../shared/usage-metrics.ts";
@@ -123,8 +124,8 @@ function observedItem(task: ObserverTask, name: string, stale: boolean): Inspect
 	return { key: agentItemKey(task.id, task.episode), ...stateGlyph(lost ? "unknown" : task.status), name,
 		activity: lost ? "observation stale" : currentAction(task), meta: routeText(task.route),
 		...(usageText ? { usage: usageText } : {}), tail: task.elapsedMs === null ? "" : formatDuration(task.elapsedMs),
-		detail: () => lost ? [`Agent ${task.id} ep${task.episode ?? "?"}`, "Live observation stale · record unavailable",
-			`Route: ${routeText(task.route, true)}`, `Usage: ${usageText || "unavailable"} · turns: ${task.assistantTurns}`]
+		detail: () => lost ? [`Agent ${task.id} ep${task.episode ?? "?"}`, "Live observation stale · activity unconfirmed",
+			`Elapsed (last observed): ${formatDuration(task.elapsedMs)}`, `Route: ${routeText(task.route, true)}`, `Usage: ${usageText || "unavailable"} · turns: ${task.assistantTurns}`]
 			: [`Agent ${task.id} ep${task.episode ?? "?"}`, `${name} · ${currentAction(task)} · ${formatDuration(task.elapsedMs)}`,
 			`Assignment: ${displayText(task.headline) || "unavailable"}`, `Route: ${routeText(task.route, true)}`,
 			`Usage: ${usageText || "unavailable"} · turns: ${task.assistantTurns}`, ...task.calls.flatMap(call => [callText(call),
@@ -148,10 +149,11 @@ function historyItem(row: SessionViewHistoryRow, name: string): InspectionItem {
 			...(unconfirmed && row.onCurrentBranch ? ["Activity unconfirmed. Ask the main agent to reconcile this handle and episode."] : []),
 			`Accepted episodes: ${row.acceptedEpisodes ?? "unknown"} · report ${row.reportComplete ? "complete" : "incomplete"} · retained ${row.retained ? "yes" : "no"}`,
 			`Candidate roots: ${row.roots?.length ?? "unavailable"}`, ...(row.roots ?? []).map(root => `${root.id.slice(0, 8)} ${root.status}${root.recovery === "required" ? "!" : ""}/${root.release} ${root.destination}`),
-			...(row.release ? [`cleanup=${row.release.status}${row.release.remaining ? ` remaining=${row.release.remaining}` : ""}`] : [])] };
+			...(row.release ? [`cleanup=${row.release.status}${row.release.remaining ? ` remaining=${row.release.remaining}` : ""}`] : []),
+			"Tool-call details unavailable in retained history."] };
 }
 
-export function agentListSections(tasks: readonly ObserverTask[], history: readonly SessionViewHistoryRow[], stale = false) {
+function resolveAgentRows(tasks: readonly ObserverTask[], history: readonly SessionViewHistoryRow[], stale: boolean) {
 	const observed = tasks.filter(task => !history.some(row => row.handle === task.id && (task.episode === null || row.episode > task.episode
 		|| (row.episode === task.episode && !unconfirmedState(row) && (stale || !isLiveTask(task))))));
 	const retained = history.filter(row => !observed.some(task => task.id === row.handle)).map(row => {
@@ -162,6 +164,11 @@ export function agentListSections(tasks: readonly ObserverTask[], history: reado
 			...(row.elapsedMs === undefined && last.elapsedMs !== null ? { elapsedMs: last.elapsedMs } : {}),
 			latestOutcome: row.latestOutcome === "unknown" ? last.status : row.latestOutcome };
 	});
+	return { observed, retained };
+}
+
+export function agentListSections(tasks: readonly ObserverTask[], history: readonly SessionViewHistoryRow[], stale = false, historyUnavailable?: string) {
+	const { observed, retained } = resolveAgentRows(tasks, history, stale);
 	const titles = new Map<string, string[]>();
 	for (const agent of [...observed, ...retained]) {
 		const title = roleTitle(agent.role, agent.label);
@@ -176,7 +183,10 @@ export function agentListSections(tasks: readonly ObserverTask[], history: reado
 	};
 	const fromTask = (task: ObserverTask) => distinguish(observedItem(task, roleTitle(task.role, task.label), stale), task.id);
 	return { live: observed.filter(isLiveTask).map(fromTask), finished: observed.filter(task => !isLiveTask(task)).map(fromTask),
-		retained: retained.map(row => distinguish(historyItem(row, roleTitle(row.role, row.label)), row.handle)) };
+		retained: retained.map(row => {
+			const item = distinguish(historyItem(row, roleTitle(row.role, row.label)), row.handle);
+			return historyUnavailable ? { ...item, detail: () => [`Cached history · unavailable (${historyUnavailable})`, ...item.detail()] } : item;
+		}) };
 }
 
 export interface AgentsSummaryCounts { running: number | "unknown"; queued: number; agents: number | "unknown" }
@@ -185,7 +195,36 @@ export interface AgentsInlineModel {
 	tasks?: readonly ObserverTask[];
 	history?: readonly SessionViewHistoryRow[];
 	historyTotal?: number;
+	historyUnavailable?: string;
 	stale?: boolean;
+}
+
+/** All UI surfaces share retained facts and the same episode/freshness rules; no UI state is persisted. */
+export function projectAgentsView(model: OverlaySnapshot, now: number, staleMs = OBSERVER_STALE_MS): AgentsInlineModel {
+	const { tasks, stale } = observationAt(model.snapshot, model.receivedAt, now, staleMs);
+	const { session } = model;
+	const reply = session.reply;
+	const history = reply?.history.state === "ready" ? reply.history.rows : [];
+	const { observed, retained } = resolveAgentRows(tasks, history, stale);
+	const inventoryReady = session.kind !== "unavailable" && session.kind !== "idle"
+		&& reply?.inventory.state === "ready" && reply.summary != null;
+	const complete = inventoryReady && reply.inventory.complete;
+	const live = observed.filter(isLiveTask);
+	// Global uncertainty is page-independent. A newer observation may settle a visible row,
+	// but the core inventory/live slice must confirm that transition for the session total.
+	const summary = inventoryReady ? reply.summary : null;
+	const unconfirmed = summary ? Math.max(0, summary.states.running + summary.states.queued - reply!.live.length) : 0;
+	const unknown = unconfirmed > 0 || (stale && live.length > 0) || (inventoryReady && !complete)
+		|| (!model.snapshot && !complete) || (!complete && observed.length === 0);
+	return {
+		counts: {
+			running: unknown ? "unknown" : live.filter(task => task.status === "running").length,
+			queued: stale ? 0 : live.filter(task => task.status === "pending").length,
+			agents: complete && summary ? summary.agents : "unknown",
+		},
+		tasks: observed, history: retained, historyTotal: Math.max(0, (reply?.history.totalRows ?? 0) - history.length + retained.length), stale,
+		...(session.kind === "unavailable" && reply?.history.state === "ready" ? { historyUnavailable: session.reason ?? "unknown" } : {}),
+	};
 }
 
 function summaryHeading(counts: AgentsSummaryCounts): PanelHeadingContent {
@@ -206,7 +245,7 @@ export function agentInspectionItems(model: AgentsInlineModel): InspectionItem[]
 	const taskRank = (t: ObserverTask) => t.status === "running" ? 0 : t.status === "pending" ? 1 : t.status === "succeeded" ? 3 : 2;
 	const historyRank = (r: SessionViewHistoryRow) => r.state === "interrupted" ? 0 : r.state === "running" || r.state === "queued" ? 1 : r.state === "idle" ? 2 : 3;
 	const items = agentListSections([...(model.tasks ?? [])].sort((a, b) => taskRank(a) - taskRank(b)),
-		[...(model.history ?? [])].sort((a, b) => historyRank(a) - historyRank(b)), model.stale);
+		[...(model.history ?? [])].sort((a, b) => historyRank(a) - historyRank(b)), model.stale, model.historyUnavailable);
 	return [...items.live, ...items.finished, ...items.retained];
 }
 

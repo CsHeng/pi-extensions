@@ -5,7 +5,7 @@ import { inspectionRow, ItemDetailPage, type InspectionItem } from "../shared/in
 export const JOBS_LIST_PAGE_SIZE = 20;
 
 export interface JobsInspectionHandle { close(): void; refresh(): void; detailKey(): string | undefined }
-export interface JobsInspectionView { items: InspectionItem[]; unavailable?: string }
+export interface JobsInspectionView { items: InspectionItem[]; unavailable?: string; historyIncomplete?: boolean }
 
 /** The source is re-read on every render and key, so revoked records cannot stay visible. */
 export async function openJobsInspection(ctx: ExtensionContext, source: () => JobsInspectionView, initial?: string, mounted?: (handle: JobsInspectionHandle | undefined) => void, requestDetail?: () => void): Promise<void> {
@@ -27,20 +27,21 @@ export async function openJobsInspection(ctx: ExtensionContext, source: () => Jo
 				if (!detail && !current.some(item => item.key === selected)) selected = current[0]?.key;
 				const inner = Math.max(0, width - 4);
 				const height = Math.max(4, Math.floor(tui.terminal.rows * 0.85));
-				capacity = Math.max(1, Math.min(JOBS_LIST_PAGE_SIZE, height - 4));
+				const warning = view.unavailable !== undefined ? `Cached jobs · unavailable (${view.unavailable})` : view.historyIncomplete ? "History incomplete · showing known jobs" : undefined;
+				capacity = Math.max(1, Math.min(JOBS_LIST_PAGE_SIZE, height - 4 - Number(warning !== undefined)));
 				const title = truncateToWidth(detail ? "Job detail" : "Jobs", Math.max(0, inner - 2), "…");
 				const header = theme.fg("accent", title + " ".repeat(Math.max(0, inner - visibleWidth(title) - 1)) + "×");
 				let body: string[];
 				hits = [];
 				if (detail) body = page.render("Job detail", current.find(item => item.key === selected), inner, height - 3, theme).slice(1);
-				else if (view.unavailable !== undefined) body = [theme.fg("warning", `Unavailable · ${view.unavailable}`), theme.fg("dim", "Esc close")];
+				else if (view.unavailable !== undefined && !current.length) body = [theme.fg("warning", `Unavailable · ${view.unavailable}`), theme.fg("dim", "Esc close")];
 				else if (!current.length) body = [theme.fg("dim", "No jobs"), theme.fg("dim", "Esc close")];
 				else {
 					const at = Math.max(0, current.findIndex(item => item.key === selected));
 					const start = Math.floor(at / capacity) * capacity;
 					const visible = current.slice(start, start + capacity);
-					hits = visible.map(item => item.key);
-					body = [...visible.map(item => inspectionRow(item, inner, theme, item.key === selected, "  ")),
+					hits = [...(warning ? [""] : []), ...visible.map(item => item.key)];
+					body = [...(warning ? [theme.fg("warning", warning)] : []), ...visible.map(item => inspectionRow(item, inner, theme, item.key === selected, "  ")),
 						theme.fg("dim", `${start + 1}–${start + visible.length} of ${current.length} · ↑↓ select · Enter detail · PgUp/PgDn · Esc close`)];
 				}
 				const border = theme.fg("border", "─".repeat(Math.max(0, width - 2)));
